@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zipfile
 from datetime import UTC, datetime
 from io import BytesIO
@@ -590,8 +591,11 @@ try:
         )
 except Exception as error:
     # Playwright assertion snapshots can include enrollment keys; never log those.
+    lines = [
+        frame.lineno for frame in traceback.extract_tb(error.__traceback__) if frame.filename == __file__
+    ]
     raise RuntimeError(
-        f"Synthetic browser check failed ({type(error).__name__}); no sensitive page snapshot logged"
+        f"Synthetic browser check failed ({type(error).__name__}) at lines {lines}. Page snapshot withheld."
     ) from None
 finally:
     frontend.terminate()
