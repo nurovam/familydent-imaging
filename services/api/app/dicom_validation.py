@@ -54,13 +54,16 @@ class Validated:
     series_uid: str
     sop_uid: str
     sha256: str
+    patient_id: str
+    patient_name: str
+    birth_date: str
 
 
 def valid_uid(value: str) -> bool:
     return len(value) <= 64 and UID.fullmatch(value) is not None
 
 
-def validate(data: bytes, patient_id: str) -> Validated:
+def validate(data: bytes, patient_id: str | None) -> Validated:
     if len(data) > INSTANCE_LIMIT or len(data) < 132 or data[128:132] != b"DICM":
         raise InvalidDicom("INVALID_DICOM")
     try:
@@ -71,7 +74,14 @@ def validate(data: bytes, patient_id: str) -> Validated:
             uids = [str(ds.StudyInstanceUID), str(ds.SeriesInstanceUID), str(ds.SOPInstanceUID)]
             if not all(valid_uid(uid) for uid in uids):
                 raise InvalidDicom("INVALID_UID")
-            if str(ds.PatientID) != patient_id:
+            external = ds.get("PatientID")
+            if (
+                not isinstance(external, str)
+                or not external.strip()
+                or len(external) > 64
+                or not external.isprintable()
+                or (patient_id is not None and external != patient_id)
+            ):
                 raise InvalidDicom("PATIENT_MISMATCH")
             if str(ds.file_meta.MediaStorageSOPInstanceUID) != uids[2]:
                 raise InvalidDicom("INVALID_UID")
@@ -126,6 +136,9 @@ def validate(data: bytes, patient_id: str) -> Validated:
                 uids[1],
                 uids[2],
                 hashlib.sha256(data).hexdigest(),
+                external,
+                str(ds.get("PatientName", "")),
+                str(ds.get("PatientBirthDate", "")),
             )
     except InvalidDicom:
         raise
@@ -179,11 +192,13 @@ def originals(path: Path, kind: str) -> Iterator[bytes]:
         raise InvalidDicom("INVALID_ARCHIVE") from None
 
 
-def read_upload(path: Path, kind: str, patient_id: str) -> list[Validated]:
-    result = []
+def read_upload(path: Path, kind: str, patient_id: str | None) -> list[Validated]:
+    result: list[Validated] = []
     decoded = 0
     for data in originals(path, kind):
         item = validate(data, patient_id)
+        if result and result[0].patient_id != item.patient_id:
+            raise InvalidDicom("PATIENT_MISMATCH")
         decoded += item.decoded_size
         if decoded > EXPANDED_LIMIT:
             raise InvalidDicom("PIXEL_LIMIT")

@@ -1,4 +1,4 @@
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
@@ -7,7 +7,16 @@ from sqlalchemy.orm import Session
 from .common import Context, audit, authenticated, database, mutation, require_role
 from .models import Assignment, Clinic, Membership, Patient, Study, User
 from .policy import authorize_study, doctor_scope
-from .schemas import AssignmentInput, PatientInput, StudyInput, StudyPage, StudySummary
+from .schemas import (
+    AssignmentInput,
+    PatientInput,
+    PatientPage,
+    PatientSearch,
+    PatientSummary,
+    StudyInput,
+    StudyPage,
+    StudySummary,
+)
 
 router = APIRouter(tags=["studies"])
 
@@ -67,7 +76,34 @@ def study_detail(
     return summary(study, patient)
 
 
-@router.post("/api/staff/patients", status_code=201)
+@router.post("/api/staff/patients/search", response_model=PatientPage)
+def search_profiles(
+    request: Request,
+    data: PatientSearch,
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    ctx: Context = Depends(mutation),
+    db: Session = Depends(database, scope="function"),
+):
+    require_role(ctx, "imaging_staff")
+    query = select(Patient)
+    if data.q:
+        query = query.where(
+            Patient.display_name.icontains(data.q, autoescape=True)
+            | Patient.local_identifier.icontains(data.q, autoescape=True)
+        )
+    audit(db, request, "patient.search", actor=ctx.user.id)
+    return {
+        "items": db.scalars(
+            query.order_by(Patient.display_name, Patient.id).limit(limit).offset(offset)
+        ).all(),
+        "total": db.scalar(select(func.count()).select_from(query.subquery())),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.post("/api/staff/patients", status_code=201, response_model=PatientSummary)
 def register_patient(
     data: PatientInput,
     request: Request,
@@ -75,11 +111,17 @@ def register_patient(
     db: Session = Depends(database, scope="function"),
 ):
     require_role(ctx, "imaging_staff")
-    patient = Patient(**data.model_dump())
+    if data.birth_date > request.app.state.now().date():
+        raise HTTPException(422, "INVALID_BIRTH_DATE")
+    patient = Patient(
+        display_name=data.display_name,
+        birth_date=data.birth_date,
+        local_identifier="FD-" + uuid4().hex[:12].upper(),
+    )
     db.add(patient)
     db.flush()
     audit(db, request, "patient.registered", actor=ctx.user.id, patient=patient.id)
-    return {"id": str(patient.id)}
+    return patient
 
 
 @router.post("/api/staff/studies", status_code=201)
@@ -102,23 +144,23 @@ def register_study(
 @router.get("/api/staff/studies", response_model=StudyPage)
 def staff_studies(
     request: Request,
+    patient_id: UUID | None = None,
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
     ctx: Context = Depends(authenticated),
     db: Session = Depends(database, scope="function"),
 ):
     require_role(ctx, "imaging_staff")
-    rows = db.execute(
-        select(Study, Patient)
-        .join(Patient)
-        .order_by(Study.created_at.desc(), Study.id)
-        .limit(limit)
-        .offset(offset)
-    ).all()
-    audit(db, request, "study.staff_list", actor=ctx.user.id)
+    query = select(Study, Patient).join(Patient)
+    if patient_id is not None:
+        if not db.get(Patient, patient_id):
+            raise HTTPException(404, "PATIENT_UNAVAILABLE")
+        query = query.where(Study.patient_id == patient_id)
+    rows = db.execute(query.order_by(Study.created_at.desc(), Study.id).limit(limit).offset(offset)).all()
+    audit(db, request, "study.staff_list", actor=ctx.user.id, patient=patient_id)
     return {
         "items": [summary(study, patient) for study, patient in rows],
-        "total": db.scalar(select(func.count()).select_from(Study)),
+        "total": db.scalar(select(func.count()).select_from(query.subquery())),
         "limit": limit,
         "offset": offset,
     }

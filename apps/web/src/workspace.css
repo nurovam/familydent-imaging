@@ -178,3 +178,19 @@ html, body { overflow-x: clip; }
 @media (max-width: 640px) { .study-context { grid-template-columns: minmax(0, 1fr); } }
 
 .clinical-workspace tr[aria-current="true"] { background: var(--bg); color: var(--fg); }
+
+/* Patient records reuse the register's identity and native task dialog. */
+.task-dialog .profile-identity { gap: var(--space-sm); }
+.profile-identity strong, .profile-results strong { display: block; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.profile-identity small, .profile-results small { display: block; color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: var(--space-2xs); overflow-wrap: anywhere; }
+.profile-section { font-size: 14px; font-weight: 500; margin: var(--space-xs) 0 0; }
+.profile-results { list-style: none; padding: 0; margin: 0; min-width: 0; }
+.profile-results li { border-top: 1px solid var(--border); }
+.profile-results button { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); width: 100%; padding: var(--space-sm) var(--space-xs); text-align: left; background: transparent; color: var(--fg); border: 0; cursor: pointer; }
+.profile-results button:hover, .profile-results button:focus-visible { background: var(--bg); }
+.profile-results button > .icon { flex: 0 0 16px; }
+.profile-results button > span { min-width: 0; }
+.task-dialog .search { width: 100%; max-width: none; }
+.task-dialog .profile-date { max-width: 100%; width: 100%; }
+.task-dialog .profile-identity, .profile-identity > div { min-width: 0; }
+.task-dialog .task-context, .task-dialog .review-confirm { overflow-wrap: anywhere; }

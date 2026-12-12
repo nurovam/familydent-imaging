@@ -168,24 +168,106 @@
       "PatientInput": {
         "additionalProperties": false,
         "properties": {
+          "birth_date": {
+            "format": "date",
+            "title": "Birth Date",
+            "type": "string"
+          },
           "display_name": {
             "maxLength": 160,
             "minLength": 1,
             "title": "Display Name",
             "type": "string"
+          }
+        },
+        "required": [
+          "birth_date",
+          "display_name"
+        ],
+        "title": "PatientInput",
+        "type": "object"
+      },
+      "PatientPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PatientSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "PatientPage",
+        "type": "object"
+      },
+      "PatientSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "q": {
+            "maxLength": 160,
+            "title": "Q",
+            "type": "string"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "title": "PatientSearch",
+        "type": "object"
+      },
+      "PatientSummary": {
+        "properties": {
+          "birth_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Birth Date"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
           },
           "local_identifier": {
-            "maxLength": 80,
-            "minLength": 1,
             "title": "Local Identifier",
             "type": "string"
           }
         },
         "required": [
+          "id",
+          "display_name",
           "local_identifier",
-          "display_name"
+          "birth_date"
         ],
-        "title": "PatientInput",
+        "title": "PatientSummary",
         "type": "object"
       },
       "StudyInput": {
@@ -1310,7 +1392,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PatientSummary"
+                }
               }
             },
             "description": "Successful Response"
@@ -1332,10 +1416,93 @@
         ]
       }
     },
+    "/api/staff/patients/search": {
+      "post": {
+        "operationId": "search_profiles_api_staff_patients_search_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatientSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Profiles",
+        "tags": [
+          "studies"
+        ]
+      }
+    },
     "/api/staff/studies": {
       "get": {
         "operationId": "staff_studies_api_staff_studies_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "patient_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Patient Id"
+            }
+          },
           {
             "in": "query",
             "name": "limit",
@@ -1651,6 +1818,57 @@
           }
         },
         "summary": "Publish",
+        "tags": [
+          "imaging imports"
+        ]
+      }
+    },
+    "/api/staff/studies/{study_id}/imports/{job_id}/reject": {
+      "post": {
+        "operationId": "reject_review_api_staff_studies__study_id__imports__job_id__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reject Review",
         "tags": [
           "imaging imports"
         ]

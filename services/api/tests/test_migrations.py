@@ -6,7 +6,7 @@ from sqlalchemy import text
 from alembic import command
 
 
-def test_migration_roundtrip_on_disposable_test_database(engines):
+def test_migration_roundtrip_on_disposable_test_database(engines, env):
     url = os.environ["TEST_ADMIN_DATABASE_URL"]
     assert url.endswith("/familydent_test")
     cfg = Config("alembic.ini")

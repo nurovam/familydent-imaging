@@ -31,7 +31,8 @@ init_env.py создаёт случайные локальные ключи и �
 - POST /api/auth/totp → одноразовое потребление challenge, новая opaque session cookie и инвалидирование прежней сессии этого браузера.
 - GET /api/auth/me → account/role и CSRF token; POST /api/auth/logout отзывает сессию.
 - GET /api/doctor/studies?q=&limit=&offset= и /{id}: только active explicit assignment + active membership/clinic/doctor. Search/count scoped, неизвестный/чужой study дают одинаковый404.
-- Staff: patient registration/точный поиск по local_identifier, study metadata registration, list, assign/list assignments/revoke. Не объединять по имени; email не идентификатор пациента.
+- Сотрудник создаёт анкету через `POST /api/staff/patients` с обязательными display_name и birth_date. Сервер генерирует номер анкеты. Поиск по ФИО или номеру через `POST /api/staff/patients/search` принимает q в теле запроса. Для истории используйте `GET /api/staff/studies?patient_id=<uuid>`. Сотрудник добавляет исследования из анкеты и назначает каждое врачу отдельно. Совпадение ФИО и даты рождения не объединяет записи и не даёт прав на другие исследования.
+- Миграция 0005 сохраняет привязки имеющихся записей и блокирует откат при наличии новых анкет, чтобы не потерять даты рождения и подтверждённые PatientID. [Проверка с синтетическими снимками](../../familydent_imaging_codex/docs/PROTECTED_IMAGING.md).
 - Admin: create clinic/accounts, disable account, revoke membership. Staff может создать doctor, но не staff/admin. Public registration и role selection при входе отсутствуют.
 
 OpenAPI snapshot: packages/contracts/openapi.json. `uv run python export_openapi.py` обновляет, `--check` проверяет. Никаких реальных DB/секретов при экспорте.

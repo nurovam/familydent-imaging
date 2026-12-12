@@ -1,3 +1,4 @@
+import { Identity, PatientDirectory, PatientProfile, type PatientRecord } from './PatientProfiles';
 import { StudyContext } from './StudyContext';
 import { UiIcon, initials } from './UiIcon';
 import { DoctorImaging, ImportTask } from './ImagingTasks';
@@ -31,7 +32,6 @@ export function Workspace({ account, onSessionEnd }: { account: Account; onSessi
 }
 
 type Report = (error: unknown) => void;
-type PatientRecord = { id: string; local_identifier: string; display_name: string };
 const stateNames: Record<string, string> = { REGISTERED: 'Зарегистрировано', READY: 'Готово', BLOCKED: 'Заблокировано' };
 const roleNames: Record<string, string> = { doctor: 'Врач', imaging_staff: 'Сотрудник', platform_admin: 'Администратор' };
 function DoctorStudies({ report }: { report: Report }) {
@@ -65,12 +65,12 @@ function StudyTable({ studies, selectedId, onOpen }: { studies: ServerStudy[]; s
   return <div className="table-wrap"><table><thead><tr><th>Пациент</th><th>Исследование</th><th>Дата</th><th>Статус</th><th>Действие</th></tr></thead><tbody>{studies.map(s => <tr key={s.id} aria-current={selectedId === s.id ? 'true' : undefined}><td><div className="patient-cell"><span className="avatar" aria-hidden="true">{initials(s.display_name)}</span><div><strong>{s.display_name}</strong><small>{s.local_identifier}</small></div></div></td><td data-label="Исследование"><span className="modality">{s.modality}</span><p>{s.title}</p></td><td data-label="Дата" className="study-date"><time dateTime={s.created_at}>{new Date(s.created_at).toLocaleDateString('ru-RU')}</time></td><td data-label="Статус"><span className={`badge ${s.state === 'READY' ? 'good' : s.state === 'BLOCKED' ? 'danger' : 'pending'}`}><span className="dot" aria-hidden="true" />{stateNames[s.state]}</span></td><td data-label="Действие"><button className="open-row" aria-label={`Открыть ${s.local_identifier}`} onClick={() => onOpen(s.id)}><UiIcon name="open" /></button></td></tr>)}</tbody></table></div>;
 }
 
-function TaskForm({ title, submit, children, className = '' }: { title: string; submit: (data: FormData) => Promise<void>; children: ReactNode; className?: string }) {
+function TaskForm({ title, submit, children, className = '' }: { title: string; submit: (data: FormData, isActive: () => boolean) => Promise<void>; children: ReactNode; className?: string }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); const form = e.currentTarget; setBusy(true); setMessage('');
-    try { await submit(new FormData(form)); form.reset(); setMessage('Сохранено'); }
+    try { await submit(new FormData(form), () => form.isConnected); form.reset(); setMessage('Сохранено'); }
     catch (error) { setMessage(errorText(error)); }
     finally { setBusy(false); }
   }
@@ -81,7 +81,7 @@ function Field({ name, label, type = 'text', maxLength = 160 }: { name: string; 
 }
 
 function Staff({ account, report }: { account: Account; report: Report }) {
-  const [task, setTask] = useState<'patient' | 'study' | 'account' | null>(null);
+  const [task, changeTask] = useState<'directory' | 'profile' | 'patient' | 'study' | 'account' | null>(null);
   const [rows, setRows] = useState<ServerStudy[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [selected, setSelected] = useState('');
@@ -90,9 +90,16 @@ function Staff({ account, report }: { account: Account; report: Report }) {
   const [contextVersion, setContextVersion] = useState(0);
   const [grants, setGrants] = useState<{ id: string; doctor: string; revoked: boolean }[]>([]);
   const [patient, setPatient] = useState<PatientRecord | null>(null);
-  const [patientQuery, setPatientQuery] = useState('');
-  const [patientMessage, setPatientMessage] = useState('');
+  function showPatient(record: PatientRecord) {
+    setPatient(record);
+    setTask('profile');
+  }
+  function closeTask() { setPatient(null); setTask(null); }
   const opening = useRef(0);
+  function setTask(next: typeof task) {
+    opening.current++;
+    changeTask(next);
+  }
   const csrf = account.csrf_token;
   const reload = useCallback(async () => {
     const [page, people] = await Promise.all([api<Page<ServerStudy>>('/staff/studies'), api<Doctor[]>('/staff/doctors')]);
@@ -101,20 +108,46 @@ function Staff({ account, report }: { account: Account; report: Report }) {
   useEffect(() => { reload().catch(report); }, [reload, report]);
   async function open(id: string, record?: ServerStudy) { setSelectedRecord(record ?? rows.find(s => s.id === id) ?? (selectedRecord?.id === id ? selectedRecord : null)); const version = ++opening.current; setSelected(''); setGrants([]); try { const result = await api<{ id: string; doctor: string; revoked: boolean }[]>(`/staff/studies/${id}/assignments`); if (version === opening.current) { setGrants(result); setSelected(id); } } catch (e) { report(e); } }
   return <><header className="page-head"><div><h1>Исследования</h1><p>Регистрация, импорт снимков и назначения врачам.</p></div>
-    <div className="workbench-actions page-actions" aria-label="Действия с исследованиями"><button className="btn primary" onClick={() => setTask('study')}><UiIcon name="plus" />Новое исследование</button><button className="btn" onClick={() => setTask('patient')}>Новый пациент</button><button className="btn" onClick={() => setTask('account')}>Добавить врача</button></div></header>
+    <div className="workbench-actions page-actions" aria-label="Действия с исследованиями">
+      <button className="btn primary" onClick={() => setTask('patient')}><UiIcon name="plus" />Новый пациент</button>
+      <button className="btn" onClick={() => setTask('directory')}><UiIcon name="users" />Пациенты</button>
+      <button className="btn" onClick={() => setTask('account')}>Добавить врача</button>
+    </div></header>
     <div className="cabinet-grid"><div className="workbench-list cabinet-main"><section className="panel study-register"><div className="panel-head"><h2>Последние исследования</h2><button className="btn" onClick={() => { setSelectedRecord(null); reload().catch(report); }}><UiIcon name="refresh" />Обновить</button></div><StudyTable studies={rows} selectedId={selectedRecord?.id} onOpen={id => void open(id)} />{rows.length === 0 && <p className="empty">Исследований пока нет. Зарегистрируйте первое исследование.</p>}</section></div><StudyContext selection={importing ?? selectedRecord} version={contextVersion} onOpen={study => void open(study.id, study)} report={report} /></div>
-    {task === 'patient' && <TaskDialog title="Зарегистрировать пациента" onClose={() => setTask(null)}><TaskForm title="Зарегистрировать пациента" submit={async data => {
-      const created = await api<{ id: string }>('/staff/patients', { method: 'POST', csrf, body: { local_identifier: data.get('identifier'), display_name: data.get('name') } }); setPatient({ id: created.id, local_identifier: String(data.get('identifier')), display_name: String(data.get('name')) }); setPatientQuery(String(data.get('identifier')));
-    }}><Field name="identifier" label="Внутренний ID пациента" maxLength={80} /><Field name="name" label="ФИО пациента" />{patient && <p>Выбрана запись: {patient.local_identifier} · {patient.display_name}</p>}</TaskForm></TaskDialog>}
-    {task === 'study' && <TaskDialog title="Зарегистрировать исследование" onClose={() => setTask(null)}><TaskForm title="Зарегистрировать исследование" submit={async data => {
-      if (!patient) throw new ApiError(422, 'PATIENT_REQUIRED');
-      await api('/staff/studies', { method: 'POST', csrf, body: { patient_id: data.get('patient'), title: data.get('title'), modality: data.get('modality') } }); await reload();
-    }}><label className="field">Внутренний ID для выбора записи<input value={patientQuery} maxLength={80} onChange={e => { setPatientQuery(e.target.value); setPatient(null); setPatientMessage(''); }} /></label><button className="btn" type="button" onClick={async () => { try { const found = await api<PatientRecord[]>(`/staff/patients?local_identifier=${encodeURIComponent(patientQuery)}`); setPatient(found[0] ?? null); setPatientMessage(found.length ? '' : 'Запись не найдена. Проверьте внутренний ID.'); } catch (e) { report(e); } }}>Найти запись</button>{patientMessage && <p role="status">{patientMessage}</p>}{patient && <p>Пациент исследования: {patient.local_identifier} · {patient.display_name}</p>}<input type="hidden" name="patient" value={patient?.id ?? ''} /><Field name="title" label="Исследование" maxLength={200} /><label className="field">Тип исследования<select name="modality"><option>CBCT</option><option>OPG</option><option>IO</option></select></label></TaskForm></TaskDialog>}
-    {selected && <TaskDialog title="Назначить врачу" onClose={() => setSelected('')}><TaskForm title="Назначить врачу" submit={async data => {
+    {task === 'directory' && <PatientDirectory csrf={csrf} choose={showPatient} create={() => setTask('patient')} close={closeTask} />}
+    {task === 'patient' && <TaskDialog title="Зарегистрировать пациента" onClose={closeTask}>
+      <TaskForm title="Зарегистрировать пациента" submit={async (data, isActive) => {
+        const created = await api<PatientRecord>('/staff/patients', {
+          method: 'POST', csrf, body: { display_name: data.get('name'), birth_date: data.get('birth_date') },
+        });
+        if (isActive()) showPatient(created);
+      }}>
+        <Field name="name" label="ФИО пациента" />
+        <label className="field">Дата рождения<input className="profile-date" type="date" name="birth_date" required max={new Date().toISOString().slice(0, 10)} /></label>
+        <p className="form-intro">Сверьте ФИО и дату рождения с направлением. Номер анкеты присвоится автоматически.</p>
+      </TaskForm>
+    </TaskDialog>}
+    {task === 'profile' && patient && <PatientProfile patient={patient} states={stateNames}
+      close={closeTask} back={() => setTask('directory')} add={() => setTask('study')}
+      open={study => { closeTask(); void open(study.id, study); }} />}
+    {task === 'study' && patient && <TaskDialog title="Зарегистрировать исследование" onClose={() => setTask('profile')}>
+      <TaskForm title="Зарегистрировать исследование" submit={async (data, isActive) => {
+        await api('/staff/studies', { method: 'POST', csrf, body: {
+          patient_id: patient.id, title: data.get('title'), modality: data.get('modality'),
+        } });
+        if (isActive()) setTask('profile');
+        reload().catch(report);
+      }}>
+        <Identity patient={patient} />
+        <Field name="title" label="Исследование" maxLength={200} />
+        <label className="field">Тип исследования<select name="modality"><option>CBCT</option><option>OPG</option><option>IO</option></select></label>
+      </TaskForm>
+    </TaskDialog>}
+    {selected && <TaskDialog title="Назначить врачу" onClose={() => setSelected('')}><TaskForm title="Назначить врачу" submit={async (data, isActive) => {
       const person = doctors.find(d => `${d.id}:${d.clinic_id}` === data.get('doctor')); if (!person) throw new Error();
-      await api(`/staff/studies/${selected}/assignments`, { method: 'POST', csrf, body: { doctor_id: person.id, clinic_id: person.clinic_id } }); await open(selected); setContextVersion(v => v + 1);
+      await api(`/staff/studies/${selected}/assignments`, { method: 'POST', csrf, body: { doctor_id: person.id, clinic_id: person.clinic_id } }); if (isActive()) await open(selected); setContextVersion(v => v + 1);
     }}><p>{selectedRecord?.title} · {selectedRecord?.local_identifier}</p><button className="btn" type="button" onClick={() => { const study = selectedRecord; if (study) { setSelected(''); setImporting(study); } }}><UiIcon name="upload" />Импорт DICOM</button><label className="field">Врач<select name="doctor" required><option value="">Выберите врача</option>{doctors.map(d => <option key={`${d.id}:${d.clinic_id}`} value={`${d.id}:${d.clinic_id}`}>{d.display_name}</option>)}</select></label>{grants.map(g => <div key={g.id} className="row between"><span>{g.doctor} · {g.revoked ? 'Отозвано' : 'Назначено'}</span>{!g.revoked && <button className="btn" type="button" onClick={async () => { try { await api(`/staff/assignments/${g.id}/revoke`, { method: 'POST', csrf }); await open(selected); setContextVersion(v => v + 1); } catch (e) { report(e); } }}>Отозвать</button>}</div>)}</TaskForm></TaskDialog>}
-    {importing && <TaskDialog title="Импорт DICOM" onClose={() => setImporting(null)}><ImportTask study={importing} csrf={csrf} onPublished={async () => { await reload(); setImporting({ ...importing, state: 'READY' }); }} /></TaskDialog>}
+    {importing && <TaskDialog title="Импорт DICOM" onClose={() => setImporting(null)}><ImportTask study={importing} csrf={csrf} onPublished={async () => { await reload(); setImporting(current => current?.id === importing.id ? { ...current, state: 'READY' } : current); }} /></TaskDialog>}
     {task === 'account' && <TaskDialog title="Создать проверенный аккаунт" onClose={() => setTask(null)}><AccountForm account={account} report={report} onSaved={reload} /></TaskDialog>}</>;
 }
 

@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -8,9 +9,27 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class PatientSearch(Input):
+    q: str = Field(max_length=160)
+
+
 class PatientInput(Input):
-    local_identifier: str = Field(min_length=1, max_length=80)
+    birth_date: date
     display_name: str = Field(min_length=1, max_length=160)
+
+
+class PatientSummary(BaseModel):
+    id: UUID
+    display_name: str
+    local_identifier: str
+    birth_date: date | None
+
+
+class PatientPage(BaseModel):
+    items: list[PatientSummary]
+    total: int
+    limit: int
+    offset: int
 
 
 class StudyInput(Input):

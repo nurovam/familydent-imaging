@@ -3,9 +3,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, errorText, type ServerStudy } from './api';
 import { uploadDicom, uploadError } from './dicomUpload';
 
-type ImportJob = { frames: number; can_resume: boolean; id: string; state: string; study_uid: string | null; instances: number; error_code: string | null };
+type ImportJob = { birth_date: string | null; dicom_patient_id: string | null; frames: number; can_resume: boolean; id: string; state: string; study_uid: string | null; instances: number; error_code: string | null };
 const states: Record<string, string> = { UPLOADING: 'Загрузка не завершена', QUEUED: 'В очереди на проверку', REVIEW: 'Ожидает подтверждения', FAILED: 'Проверка не пройдена', PUBLISHED: 'Доступно врачу' };
 const failures: Record<string, string> = {
+  REVIEW_REJECTED: 'Импорт отклонён. Можно загрузить другой файл.',
   UPLOAD_CANCELLED: 'Загрузка отменена.',
   UPLOAD_EXPIRED: 'Прошло 24 часа без передачи данных. Начните заново.',
   MODALITY_MISMATCH: 'Тип снимка не совпадает с зарегистрированным исследованием.',
@@ -13,7 +14,7 @@ const failures: Record<string, string> = {
   ARCHIVE_FULL: 'Архив заполнен. Сообщите администратору.',
   LOCAL_STORAGE_LIMIT: 'Недостаточно места для обработки. Сообщите администратору.',
   UPLOAD_CHANGED: 'Контрольная сумма файла изменилась. Начните заново.',
-  PATIENT_MISMATCH: 'ID пациента в DICOM не совпадает с выбранной записью.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Небезопасный архив. Проверьте его содержимое.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
+  PATIENT_MISMATCH: 'Не удалось сверить пациента. Проверьте ФИО, дату рождения и PatientID в файлах DICOM.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Небезопасный архив. Проверьте его содержимое.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
 
 export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; csrf: string; onPublished: () => Promise<void> }) {
   const [jobs, setJobs] = useState<ImportJob[]>([]);
@@ -79,6 +80,16 @@ export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; c
     } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); }
   }
   const active = jobs.find(j => j.state === 'REVIEW');
+  async function rejectReview() {
+    if (!active || !window.confirm('Отклонить импорт? Файлы не будут опубликованы.')) return;
+    setBusy(true);
+    try {
+      await api(`/staff/studies/${study.id}/imports/${active.id}/reject`, { method: 'POST', csrf });
+      setConfirmed(false);
+      await reload();
+      setMessage('');
+    } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); }
+  }
   const phase = jobs.some(j => j.state === 'PUBLISHED') ? 2 : jobs.some(j => ['QUEUED', 'REVIEW'].includes(j.state)) ? 1 : 0;
   return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. DICOM до 64 МиБ или ZIP до 1 ГиБ. Файлы станут доступны врачу после проверки и подтверждения.</p>
     {study.state === 'REGISTERED' && (!incomplete || incomplete.can_resume) && !jobs.some(j => ['QUEUED', 'REVIEW', 'PUBLISHED'].includes(j.state)) && <form className="stack task-form" onSubmit={upload}><label className="dicom-dropzone"><UiIcon name="upload" /><strong>{fileName || 'Выберите DICOM или ZIP'}</strong><span>{fileName ? 'Нажмите, чтобы заменить файл' : 'Один файл или архив'}</span><span className="file-picker-label">Выбрать файл</span><input name="dicom" type="file" aria-label="DICOM или ZIP" accept=".dcm,.dicom,.zip" disabled={busy} onChange={event => setFileName(event.target.files?.[0]?.name ?? '')} required /></label><button className="btn primary" disabled={busy}>{busy ? 'Загрузка…' : incomplete ? 'Продолжить загрузку' : 'Загрузить на проверку'}</button></form>}
@@ -88,7 +99,10 @@ export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; c
         <button type="button" className="btn" onClick={cancelUpload}>Отменить загрузку</button>
       </> : <p>Продолжить передачу может сотрудник, начавший загрузку.</p>)}
       {job.state === 'FAILED' && <p>{failures[job.error_code ?? ''] ?? 'Файл не прошёл проверку. Проверьте DICOM и ограничения импорта.'}</p>}{job.study_uid && <p className="dicom-uid">Study UID: {job.study_uid}<br />Файлов: {job.instances} · Кадров: {job.frames}</p>}</div>)}
-    {active && <div className="stack"><label className="review-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />Подтверждаю: файлы относятся к пациенту {study.local_identifier} и этому исследованию.</label><button className="btn primary" disabled={!confirmed || busy} onClick={async () => { setBusy(true); try { await api(`/staff/studies/${study.id}/imports/${active.id}/publish`, { method: 'POST', csrf, body: { confirmed: true } }); await reload(); await onPublished(); } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); } }}>Подтвердить исследование</button></div>}
+    {active && <div className="stack"><p className="task-context">{study.display_name}{active.birth_date && ' · ' + active.birth_date.split('-').reverse().join('.')}</p>
+      <p className="task-context">PatientID в DICOM: {active.dicom_patient_id}</p>
+      <label className="review-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />Я сверил данные с направлением. Файлы относятся к пациенту {study.display_name} и этому исследованию.</label><button className="btn primary" disabled={!confirmed || busy} onClick={async () => { setBusy(true); try { await api(`/staff/studies/${study.id}/imports/${active.id}/publish`, { method: 'POST', csrf, body: { confirmed: true } }); await reload(); await onPublished(); } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); } }}>Подтвердить исследование</button>
+      <button className="btn" disabled={busy} onClick={rejectReview}>Отклонить импорт</button></div>}
     <p className="form-feedback" role="status">{message}</p></section>;
 }
 
