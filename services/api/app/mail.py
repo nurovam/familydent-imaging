@@ -2,77 +2,20 @@
 
 import argparse
 import os
-import re
 import smtplib
 import ssl
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import format_datetime
+from pathlib import Path
 from uuid import UUID, uuid4
+
+from .mail_settings import Mailbox, MailError, config, mailbox_address
 
 SUBJECT = "Уведомление FamilyDent"
 BODY = "В вашем кабинете FamilyDent есть обновление. Войдите в портал, чтобы его посмотреть."
-
-
-class MailError(Exception):
-    """Only predefined failure codes may cross the SMTP boundary."""
-
-
-@dataclass(frozen=True)
-class Mailbox:
-    host: str
-    port: int
-    tls: str
-    user: str = field(repr=False)
-    password: str = field(repr=False)
-    ca_file: str | None = None
-
-
-def mailbox_address(value: str) -> str:
-    local, _, domain = value.partition("@")
-    if (
-        len(value) > 254
-        or not 1 <= len(local) <= 64
-        or not re.fullmatch(r"[a-zA-Z0-9_+%-]+(?:\.[a-zA-Z0-9_+%-]+)*", local)
-        or "." not in domain
-        or not valid_host(domain)
-    ):
-        raise MailError("INVALID_ADDRESS")
-    return value
-
-
-def valid_host(host: str) -> bool:
-    return len(host) <= 253 and all(
-        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label) for label in host.split(".")
-    )
-
-
-def config(env: Mapping[str, str]) -> Mailbox:
-    if env.get("FD_SMTP_ENABLED") != "true":
-        raise MailError("SMTP_DISABLED")
-    host = env.get("FD_SMTP_HOST", "")
-    tls = env.get("FD_SMTP_TLS", "starttls")
-    password = env.get("FD_SMTP_PASSWORD", "")
-    port = env.get("FD_SMTP_PORT") or ("465" if tls == "tls" else "587")
-    if (
-        not valid_host(host)
-        or tls not in {"tls", "starttls"}
-        or not password
-        or not re.fullmatch(r"[0-9]{1,5}", port)
-        or not 1 <= int(port) <= 65535
-    ):
-        raise MailError("INVALID_CONFIG")
-    return Mailbox(
-        host,
-        int(port),
-        tls,
-        mailbox_address(env.get("FD_SMTP_USER", "")),
-        password,
-        env.get("FD_SMTP_CA_FILE") or None,
-    )
 
 
 def message(box: Mailbox, recipient: str, delivery_id: UUID) -> EmailMessage:
@@ -137,14 +80,25 @@ def run(argv: list[str], env: Mapping[str, str]) -> int:
     parser = argparse.ArgumentParser(description="Проверка почтового ящика FamilyDent")
     parser.add_argument(
         "command",
-        choices=["preview", "check", "send-test"],
-        help="preview — показать шаблон, check — проверить TLS и вход, send-test — отправить письмо себе",
+        choices=["preview", "validate", "check", "send-test"],
+        help="preview — показать шаблон, validate — проверить файл без сети, check — проверить TLS и вход, send-test — отправить письмо себе",
     )
+    parser.add_argument("--config", type=Path, help="Путь к mail.toml вместо FD_MAIL_CONFIG")
     args = parser.parse_args(argv)
+    if args.config:
+        env = {**env, "FD_MAIL_CONFIG": str(args.config.absolute())}
+    if args.command == "validate":
+        print(
+            "Перед релизом замените и согласуйте тему и текст уведомления врачу. Проверьте их командой preview."
+        )
     if args.command == "preview":
         print(SUBJECT, BODY, sep="\n\n")
         return 0
     try:
+        if args.command == "validate":
+            config(env, validate=True)
+            print("Конфигурация почты и файл пароля проверены без подключения к SMTP.")
+            return 0
         box = config(env)
         if args.command == "check":
             deliver(box)

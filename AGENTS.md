@@ -7,3 +7,5 @@
 Для вопросов о библиотеках/API/CLI пользоваться Context7: сначала npx ctx7@latest library с полным вопросом, затем docs по выбранному ID; не более 3 команд на вопрос, без секретов. Context7 запускать вне sandbox. При quota сообщить пользователю о npx ctx7@latest login или CONTEXT7_API_KEY. Для общего аудита/refactoring без library-specific вопросов Context7 не нужен.
 
 Согласованные границы v1 и процесс: familydent_imaging_codex/docs/DEVELOPMENT.md имеют приоритет над прежним предложением Next.js и порядком реализации полного MVP. Merge требует явной команды владельца.
+
+При подготовке первого рабочего релиза FamilyDent Imaging напомнить владельцу заменить и согласовать тему и текст уведомления врачу. Сверить предпросмотр и чек-лист в familydent_imaging_codex/docs/DOCTOR_NOTIFICATIONS.md. Внешнюю отправку без разрешения не включать.

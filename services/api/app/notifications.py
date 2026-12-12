@@ -122,7 +122,7 @@ def dispatch_one(engine: Engine, settings: Settings, now: datetime, env: Mapping
 
     code = None
     try:
-        mail.deliver(mail.config(env), email, delivery_id, before_send=still_allowed)
+        mail.deliver(mail.config(env, automatic=True), email, delivery_id, before_send=still_allowed)
     except mail.MailError as error:
         code = str(error)
 

@@ -20,6 +20,7 @@ for digest, name in entries:
 tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
 for name in filter(None, tracked):
     path = Path(name)
+    assert name != "infra/production/mail.toml" and not name.startswith("infra/production/secrets/"), name
     assert path.suffix.lower() not in {'.dcm', '.dicom', '.zip', '.pem', '.key', '.dump', '.bak'}, f'Forbidden artifact: {name}'
     assert not (path.name.startswith('.env') and path.name != '.env.example'), name
 print('PASS: manifest, JSON, 19 immutable design sources, tracked artifact policy')
