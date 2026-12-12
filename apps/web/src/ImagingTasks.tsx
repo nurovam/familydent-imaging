@@ -11,16 +11,31 @@ const failures: Record<string, string> = {
   UPLOAD_EXPIRED: 'Прошло 24 часа без передачи данных. Начните заново.',
   MODALITY_MISMATCH: 'Тип снимка не совпадает с зарегистрированным исследованием.',
   INSTANCE_LIMIT: `При этой загрузке файл превысил допустимый размер. Текущий лимит на один файл после распаковки — ${instanceLimitMiB} МиБ.`,
-  INVALID_DICOM: 'Не удалось прочитать DICOM. Убедитесь, что в ZIP только снимки одного исследования без дополнительных файлов.',
-  PIXEL_LIMIT: 'Превышен размер кадра или общий объём распакованных пикселей.',
+  INVALID_DICOM: 'Не удалось прочитать DICOM. Проверьте, что в ZIP есть снимки одного исследования и нет вложений, кроме одного необязательного TXT.',
+  WORKER_LIMIT: 'Обработка прервана. Если ошибка повторится, сообщите администратору.',
+  PIXEL_LIMIT: 'Превышен лимит кадра (4096 по каждой стороне, 24 МиБ) или общий лимит пикселей (1 ГиБ).',
+  UNSUPPORTED_TRANSFER_SYNTAX: 'Кодировка DICOM не поддерживается. Экспортируйте снимки в Little Endian без сжатия, RLE Lossless или JPEG Lossless SV1. Сжатие самого ZIP менять не нужно.',
+  DICOM_CLASS_CONFLICT: 'Класс DICOM в заголовке файла отличается от класса изображения. Повторите экспорт из исходной программы.',
+  UNSUPPORTED_SOP_CLASS: 'Класс объекта DICOM не поддерживается. Для КЛКТ выберите экспорт в CT Image Storage отдельными срезами или Enhanced CT.',
+  DICOM_MODALITY_CONFLICT: 'Тип снимка в DICOM не соответствует классу объекта. Проверьте режим экспорта в исходной программе.',
+  FRAME_LIMIT: 'В одном DICOM должно быть от 1 до 2048 кадров.',
+  UNSUPPORTED_COLOR: 'Нужен монохромный DICOM с одним каналом (MONOCHROME1 или MONOCHROME2).',
+  INVALID_BIT_DEPTH: 'Некорректная разрядность пикселей. Поддерживаются монохромные данные на 8 или 16 бит.',
   INVALID_FRAMES: 'Не удалось сверить число кадров и структуру DICOM.',
-  INVALID_PIXELS: 'Размер данных снимка не совпадает с параметрами кадров.',
+  INVALID_PIXELS: 'Не удалось прочитать пиксели или сверить их с параметрами кадров. Проверьте экспорт DICOM.',
+  SIDECAR_LIMIT: 'Вместе с DICOM разрешён один сопроводительный TXT до 64 КиБ.',
   ARCHIVE_LIMIT: 'ZIP должен содержать от 1 до 2048 файлов общим объёмом до 1 ГиБ после распаковки.',
   ARCHIVE_FAILED: 'Не удалось сохранить исследование в архиве. Сообщите администратору.',
   ARCHIVE_FULL: 'Архив заполнен. Сообщите администратору.',
   LOCAL_STORAGE_LIMIT: 'Недостаточно места для обработки. Сообщите администратору.',
   UPLOAD_CHANGED: 'Контрольная сумма файла изменилась. Начните заново.',
-  PATIENT_MISMATCH: 'Не удалось сверить пациента. Проверьте ФИО, дату рождения и PatientID в файлах DICOM.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Не удалось принять ZIP. Проверьте размер файлов, отсутствие записей папок, ссылок и пароля. Поддерживаются Store и Deflate.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
+  PATIENT_MISMATCH: 'Не удалось сверить пациента. Проверьте ФИО, дату рождения и PatientID в файлах DICOM.',
+  MIXED_STUDIES: 'Архив содержит разные исследования.',
+  UNSAFE_ARCHIVE: 'Не удалось принять ZIP. Проверьте размер файлов, отсутствие записей папок, ссылок и пароля. Поддерживаются Store и Deflate.',
+  UNSUPPORTED_DICOM: 'При этой попытке формат DICOM не прошёл проверку. Подробная причина не сохранилась.',
+  STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.',
+  STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.',
+};
 
 export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; csrf: string; onPublished: () => Promise<void> }) {
   const [jobs, setJobs] = useState<ImportJob[]>([]);
@@ -97,9 +112,9 @@ export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; c
     } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); }
   }
   const phase = jobs.some(j => j.state === 'PUBLISHED') ? 2 : jobs.some(j => ['QUEUED', 'REVIEW'].includes(j.state)) ? 1 : 0;
-  return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. ZIP до 1 ГиБ. Каждый файл DICOM, в том числе внутри ZIP, — до {instanceLimitMiB} МиБ после распаковки. Файлы станут доступны врачу после проверки и подтверждения.</p>
+  return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. ZIP до 1 ГиБ. Каждый файл DICOM, в том числе внутри ZIP, — до {instanceLimitMiB} МиБ после распаковки. Один TXT до 64 КиБ пропускается. Врач получит только DICOM после подтверждения.</p>
     {study.state === 'REGISTERED' && (!incomplete || incomplete.can_resume) && !jobs.some(j => ['QUEUED', 'REVIEW', 'PUBLISHED'].includes(j.state)) && <form className="stack task-form" onSubmit={upload}><label className="dicom-dropzone"><UiIcon name="upload" /><strong>{fileName || 'Выберите DICOM или ZIP'}</strong><span>{fileName ? 'Нажмите, чтобы заменить файл' : 'Один файл или архив'}</span><span className="file-picker-label">Выбрать файл</span><input name="dicom" type="file" aria-label="DICOM или ZIP" accept=".dcm,.dicom,.zip" disabled={busy} onChange={event => setFileName(event.target.files?.[0]?.name ?? '')} required /></label><button className="btn primary" disabled={busy}>{busy ? 'Загрузка…' : incomplete ? 'Продолжить загрузку' : 'Загрузить на проверку'}</button></form>}
-    {jobs.map(job => <div key={job.id} className={`import-status ${job.state === 'FAILED' ? 'is-error' : job.state === 'PUBLISHED' ? 'is-published' : ''}`}><div className="import-status-title"><UiIcon name={job.state === 'PUBLISHED' ? 'check' : job.state === 'FAILED' ? 'shield' : 'studies'} /><strong>{states[job.state]}</strong></div>
+    {jobs.slice(0, 1).map(job => <div key={job.id} className={`import-status ${job.state === 'FAILED' ? 'is-error' : job.state === 'PUBLISHED' ? 'is-published' : ''}`}><div className="import-status-title"><UiIcon name={job.state === 'PUBLISHED' ? 'check' : job.state === 'FAILED' ? 'shield' : 'studies'} /><strong>{states[job.state]}</strong></div>
       {job.state === 'UPLOADING' && !busy && (job.can_resume ? <>
         <p>Выберите исходный файл. Принятые части сохраняются на 24 часа.</p>
         <button type="button" className="btn" onClick={cancelUpload}>Отменить загрузку</button>

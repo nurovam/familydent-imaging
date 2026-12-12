@@ -261,6 +261,33 @@ try:
         # Exercise resume with a >4 MiB study. Only generated pixels are used.
         from pydicom import dcmread
 
+        def process_upload():
+            subprocess.run(
+                [sys.executable, "-m", "app.worker", "--once"],
+                env={
+                    **os.environ,
+                    "DATABASE_URL": os.environ["TEST_DATABASE_URL"],
+                    "PUBLIC_ORIGIN": "http://127.0.0.1:5174",
+                    "IMAGING_ROOT": imaging_directory.name,
+                },
+                check=True,
+                timeout=75,
+            )
+
+        invalid = dcmread(BytesIO(fixture(1, "SYN-BROWSER-001", study_uid)))
+        invalid.HighBit = 7
+        output = BytesIO()
+        invalid.save_as(output, enforce_file_format=True)
+        staff.get_by_label("DICOM или ZIP", exact=True).set_input_files(
+            {"name": "invalid.dcm", "mimeType": "application/dicom", "buffer": output.getvalue()}
+        )
+        staff.get_by_role("button", name="Загрузить на проверку", exact=True).click()
+        expect(staff.get_by_text("В очереди на проверку", exact=True)).to_be_visible()
+        process_upload()
+        reason = staff.get_by_text("Некорректная разрядность пикселей.", exact=False)
+        expect(reason).to_be_visible(timeout=10000)
+        expect(staff.get_by_role("button", name="Подтвердить исследование")).to_have_count(0)
+
         def large_slice(number):
             ds = dcmread(BytesIO(fixture(number, "SYN-BROWSER-001", study_uid)))
             ds.Rows = ds.Columns = 640
@@ -300,19 +327,10 @@ try:
         )
         staff.get_by_role("button", name="Продолжить загрузку", exact=True).click()
         expect(staff.get_by_text("В очереди на проверку", exact=True)).to_be_visible()
+        expect(reason).to_have_count(0)
         assert chunks == ["0", "1", "1"], "Resume must only transmit the missing part"
         print("Browser checkpoint: worker start", flush=True)
-        subprocess.run(
-            [sys.executable, "-m", "app.worker", "--once"],
-            env={
-                **os.environ,
-                "DATABASE_URL": os.environ["TEST_DATABASE_URL"],
-                "PUBLIC_ORIGIN": "http://127.0.0.1:5174",
-                "IMAGING_ROOT": imaging_directory.name,
-            },
-            check=True,
-            timeout=75,
-        )
+        process_upload()
         expect(staff.get_by_text("Ожидает подтверждения", exact=True)).to_be_visible(timeout=10000)
         print("Browser checkpoint: worker reviewed", flush=True)
         doctor = login("doctor")

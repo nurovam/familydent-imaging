@@ -612,9 +612,9 @@ def test_single_large_enhanced_ct(imaging, tmp_path):
     root = f"/api/staff/studies/{e['sid']}"
     with path.open("rb") as stream:
         hashes = [hashlib.sha256(chunk).hexdigest() for chunk in iter(lambda: stream.read(CHUNK_SIZE), b"")]
-        job = c.post(
-            root + "/uploads", json={"kind": "zip", "size": path.stat().st_size, "hashes": hashes}
-        ).json()["id"]
+        start = c.post(root + "/uploads", json={"kind": "zip", "size": path.stat().st_size, "hashes": hashes})
+        assert start.status_code == 201, start.text
+        job = start.json()["id"]
         stream.seek(0)
         for i in range(len(hashes)):
             assert (
@@ -642,3 +642,167 @@ def test_single_large_enhanced_ct(imaging, tmp_path):
     with ZipFile(tmp_path / job / "originals.bin") as archive:
         with archive.open(archive.namelist()[0]) as src:
             assert hashlib.file_digest(src, "sha256").digest() == digest.digest()
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"Modality": "MR"}, "DICOM_MODALITY_CONFLICT"),
+        ({"SOPClassUID": "1.2.840.10008.5.1.4.1.1.4"}, "UNSUPPORTED_SOP_CLASS"),
+        ({"NumberOfFrames": 2049}, "FRAME_LIMIT"),
+        ({"PhotometricInterpretation": "RGB", "SamplesPerPixel": 3}, "UNSUPPORTED_COLOR"),
+        ({"HighBit": 8}, "INVALID_BIT_DEPTH"),
+    ],
+)
+def test_staff_gets_specific_format_reason_without_tag_values(changes, reason):
+    ds = dcmread(BytesIO(fixture()))
+    for key, value in changes.items():
+        setattr(ds, key, value)
+    with pytest.raises(InvalidDicom) as error:
+        validate(encode(ds), "SYN-DEMO-001")
+    assert str(error.value) == reason
+
+
+def test_transfer_syntax_diagnostic():
+    from pydicom.uid import ExplicitVRBigEndian
+
+    ds = dcmread(BytesIO(fixture()))
+    ds.file_meta.TransferSyntaxUID = ExplicitVRBigEndian
+    output = BytesIO()
+    from pydicom import dcmwrite
+
+    dcmwrite(output, ds, enforce_file_format=True)
+    with pytest.raises(InvalidDicom, match="^UNSUPPORTED_TRANSFER_SYNTAX$"):
+        validate(output.getvalue(), "SYN-DEMO-001")
+
+
+def test_conflicting_storage_classes():
+    from pydicom.uid import CTImageStorage
+
+    body = fixture()
+    uid = str(CTImageStorage).encode()
+    assert body.count(uid) >= 2
+    with pytest.raises(InvalidDicom, match="^DICOM_CLASS_CONFLICT$"):
+        validate(body.replace(uid, uid[:-1] + b"4", 1), "SYN-DEMO-001")
+
+
+def test_failed_format_stays_private_and_identifies_cause(imaging):
+    e = imaging
+    ds = dcmread(BytesIO(e["data"][0]))
+    ds.HighBit = 7
+    payload = BytesIO()
+    with ZipFile(payload, "w") as archive:
+        archive.writestr("not-for-logs.dcm", encode(ds))
+    e["archive"] = payload.getvalue()
+    job = queue(e)
+    root = f"/api/staff/studies/{e['sid']}/imports"
+    response = e["client"].get(root)
+    status = response.json()[0]
+    assert status["state"] == "FAILED" and status["error_code"] == "INVALID_BIT_DEPTH"
+    assert status["instances"] == 0 and status["dicom_patient_id"] is None
+    assert "not-for-logs" not in response.text and ds.PatientID not in response.text
+    assert e["client"].post(root + f"/{job}/publish", json={"confirmed": True}).status_code == 409
+
+
+@pytest.fixture
+def sv1_frame(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from pydicom.encaps import generate_frames
+    from pydicom.uid import JPEGLosslessSV1
+
+    ds = dcmread(BytesIO(fixture()))
+    ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 12, 11, 0
+    ds.PixelData = bytes([17, 0]) * (ds.Rows * ds.Columns)
+    source, target = tmp_path / "input.dcm", tmp_path / "output.dcm"
+    source.write_bytes(encode(ds))
+    subprocess.run(
+        [Path(sys.executable).with_name("gdcmconv"), "-J", source, target],
+        check=True,
+        timeout=15,
+        capture_output=True,
+    )
+    compressed = dcmread(target)
+    assert compressed.file_meta.TransferSyntaxUID == JPEGLosslessSV1
+    return next(generate_frames(compressed.PixelData))
+
+
+def jpeg_volume(data, frames):
+    from pydicom.encaps import encapsulate
+    from pydicom.uid import JPEGLosslessSV1
+
+    ds = enhanced(data)
+    ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 12, 11, 0
+    ds.file_meta.TransferSyntaxUID = JPEGLosslessSV1
+    ds.PixelData = encapsulate(frames)
+    ds["PixelData"].is_undefined_length = True
+    return ds
+
+
+def test_sv1_zip_and_sidecar(imaging, sv1_frame):
+    e = imaging
+    ds = jpeg_volume(e["data"][0], [sv1_frame] * 2)
+    original = encode(ds)
+    buf = BytesIO()
+    with ZipFile(buf, "w") as archive:
+        archive.writestr("note.TXT", b"unpublished")
+        archive.writestr("scan.dcm", original)
+    e["archive"] = buf.getvalue()
+    job = queue(e)
+    publish(e, job)
+    login(e)
+    c = e["client"]
+    url = f"/api/imaging/dicom-web/studies/{ds.StudyInstanceUID}/series/{ds.SeriesInstanceUID}/instances/{ds.SOPInstanceUID}/frames/2"
+    assert (
+        c.get(
+            url, headers={"Accept": 'multipart/related; type="application/octet-stream"; transfer-syntax=*'}
+        ).status_code
+        == 200
+    )
+    images = c.get(f"/api/doctor/studies/{e['sid']}/imaging").json()
+    assert len(images["instances"]) == 1
+    assert c.get(images["instances"][0]["url"]).content == original
+    with ZipFile(job_path(e["app"].state.settings, UUID(job)) / "originals.bin") as archive:
+        assert len(archive.namelist()) == 1
+        assert archive.read(archive.namelist()[0]) == original
+
+
+def test_sv1_frame_checks_and_budget(sv1_frame):
+    from app.dicom_validation import validate_stream
+
+    for invalid in (
+        sv1_frame[:-6],
+        sv1_frame.replace(b"\xff\xc3", b"\xff\xc0", 1),
+        sv1_frame.replace(b"\x00\x80\x00\x80", b"\x00\x80\x00\x81", 1),
+        sv1_frame.replace(b"\xff\xda\x00\x08\x01\x01\x00\x01", b"\xff\xda\x00\x08\x01\x01\x00\x02", 1),
+    ):
+        assert invalid != sv1_frame
+        with pytest.raises(InvalidDicom, match="^INVALID_PIXELS$"):
+            validate(encode(jpeg_volume(fixture(), [sv1_frame, invalid])), None)
+    with pytest.raises(InvalidDicom, match="^INVALID_FRAMES$"):
+        validate(encode(jpeg_volume(fixture(), [sv1_frame])), None)
+    volume = encode(jpeg_volume(fixture(), [sv1_frame] * 2))
+    with pytest.raises(InvalidDicom, match="^PIXEL_LIMIT$"):
+        validate_stream(BytesIO(volume), None, remaining=65535)
+    with pytest.raises(InvalidDicom, match="^PATIENT_MISMATCH$"):
+        validate(volume, "SYN-OTHER")
+
+
+@pytest.mark.parametrize(
+    ("notes", "reason"),
+    [
+        ({"note.txt": b"x"}, "INVALID_DICOM"),
+        ({"../note.txt": b"x"}, "UNSAFE_ARCHIVE"),
+        ({"one.TXT": b"x", "two.txt": b"x"}, "SIDECAR_LIMIT"),
+        ({"large.txt": bytes(65537)}, "SIDECAR_LIMIT"),
+    ],
+)
+def test_sidecar_is_optional_and_bounded(tmp_path, notes, reason):
+    path = tmp_path / "generated.zip"
+    with ZipFile(path, "w") as archive:
+        for name, body in notes.items():
+            archive.writestr(name, body)
+    with pytest.raises(InvalidDicom, match=f"^{reason}$"):
+        read_upload(path, "zip", None)
