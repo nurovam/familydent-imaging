@@ -7,6 +7,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     String,
     Text,
@@ -52,7 +53,18 @@ class Membership(Base):
 
 class Patient(Entity, Base):
     __tablename__ = "patients"
-    __table_args__ = (UniqueConstraint("dicom_patient_id", name="uq_patient_dicom_id"),)
+    __table_args__ = (
+        UniqueConstraint("dicom_patient_id", name="uq_patient_dicom_id"),
+        ForeignKeyConstraint(
+            ["referring_doctor_id", "referring_clinic_id"],
+            ["memberships.user_id", "memberships.clinic_id"],
+            match="FULL",
+            name="fk_patient_referral",
+        ),
+    )
+    phone: Mapped[str | None] = mapped_column(String(16))
+    referring_doctor_id: Mapped[UUID | None]
+    referring_clinic_id: Mapped[UUID | None]
     birth_date: Mapped[date | None] = mapped_column(Date)
     dicom_patient_id: Mapped[str | None] = mapped_column(String(80))
     local_identifier: Mapped[str] = mapped_column(String(80), unique=True)

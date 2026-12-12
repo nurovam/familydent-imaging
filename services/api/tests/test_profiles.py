@@ -134,3 +134,107 @@ def test_reject_review_releases_patient_study_and_instances(profiles):
     assert c.post(link, json={"confirmed": True}).status_code == 200
     assert c.post(link.removesuffix("publish") + "reject").status_code == 409
     assert send(e, first, ["SYN-ANOTHER"])[0]["state"] == "REVIEW"
+
+
+def test_profile_contacts_are_private_and_not_a_grant(env):
+    c = env["client"]
+    login(env, "staff")
+    url = "/api/staff/patients"
+    referral = {"doctor_id": env["ids"]["doctor"], "clinic_id": env["ids"]["clinic"]}
+    info = {
+        "phone": "+992 (00) 000-00-00",
+        "referring_doctor_id": referral["doctor_id"],
+        "referring_clinic_id": referral["clinic_id"],
+    }
+    saved = c.post(url, json={**info, "display_name": "SYNTHETIC TEST", "birth_date": "2000-02-29"})
+    assert saved.status_code == 201
+    profile = saved.json()
+    path = f"{url}/{profile['id']}"
+    assert profile["phone"] == "+992000000000"
+    assert c.get(path).json() == profile
+    assert "phone" not in c.post(url + "/search", json={"q": "test"}).json()["items"][0]
+    sid = study(c, profile)
+    assert c.get(f"/api/staff/studies/{sid}/assignments").json() == []
+    assigned = c.post(
+        "/api/staff/studies",
+        json={
+            "patient_id": profile["id"],
+            "modality": "CBCT",
+            "title": "Referral",
+            "assign_referral": referral,
+        },
+    )
+    assert assigned.status_code == 201
+    assert (
+        c.put(
+            path + "/contacts", json={"phone": None, "referring_doctor_id": None, "referring_clinic_id": None}
+        ).status_code
+        == 200
+    )
+    assert c.get(path).json()["phone"] is None
+    assert (
+        c.post(
+            "/api/staff/studies",
+            json={
+                "patient_id": profile["id"],
+                "modality": "CBCT",
+                "title": "Stale",
+                "assign_referral": referral,
+            },
+        ).status_code
+        == 409
+    )
+    assert c.get("/api/staff/studies").json()["total"] == 2
+    login(env, "doctor")
+    studies = c.get("/api/doctor/studies").json()
+    assert studies["total"] == 1 and studies["items"][0]["id"] == assigned.json()["id"]
+    assert "phone" not in studies["items"][0] and "referring_doctor_id" not in studies["items"][0]
+    for role in ["doctor", "admin"]:
+        if role == "admin":
+            login(env, role)
+        assert c.get(path).status_code == 403
+        assert c.put(path + "/contacts", json=info).status_code == 403
+    with Session(env["engine"]) as db:
+        event = db.scalar(select(AuditEvent).where(AuditEvent.action == "patient.contacts_updated"))
+        assert str(event.patient_id) == profile["id"] and str(event.actor_id) == env["ids"]["staff"]
+
+
+def test_validate_profile_phone_and_membership(env):
+    login(env, "staff")
+    c = env["client"]
+    profile = create(c)
+    path = f"/api/staff/patients/{profile['id']}/contacts"
+    info = {
+        "phone": "000 00 00 00",
+        "referring_doctor_id": env["ids"]["doctor"],
+        "referring_clinic_id": env["ids"]["clinic"],
+    }
+    assert c.put(path, json=info).status_code == 200
+    for changes in [
+        {"phone": "123"},
+        {"phone": "1234567890123456"},
+        {"phone": "phone123456789"},
+        {"referring_doctor_id": None},
+        {"referring_clinic_id": None},
+        {"referring_doctor_id": env["ids"]["staff"]},
+        {"referring_clinic_id": str(uuid4())},
+    ]:
+        assert c.put(path, json={**info, **changes}).status_code == 422
+    from app.models import Membership
+
+    with Session(env["engine"]) as db, db.begin():
+        db.get(Membership, (UUID(env["ids"]["doctor"]), UUID(env["ids"]["clinic"]))).active = False
+    assert c.put(path, json=info).status_code == 422
+    assert (
+        c.post(
+            "/api/staff/studies",
+            json={
+                "patient_id": profile["id"],
+                "modality": "CBCT",
+                "title": "Inactive",
+                "assign_referral": {"doctor_id": env["ids"]["doctor"], "clinic_id": env["ids"]["clinic"]},
+            },
+        ).status_code
+        == 404
+    )
+    assert c.get("/api/staff/studies").json()["total"] == 0

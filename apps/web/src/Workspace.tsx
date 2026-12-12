@@ -1,4 +1,5 @@
-import { Identity, PatientDirectory, PatientProfile, type PatientRecord } from './PatientProfiles';
+import { BirthField, ContactFields, birthDate, contactData, doctorName, referralFor } from './PatientFields';
+import { Identity, PatientDirectory, PatientProfile, type PatientDetails } from './PatientProfiles';
 import { StudyContext } from './StudyContext';
 import { UiIcon, initials } from './UiIcon';
 import { DoctorImaging, ImportTask } from './ImagingTasks';
@@ -81,7 +82,7 @@ function Field({ name, label, type = 'text', maxLength = 160 }: { name: string; 
 }
 
 function Staff({ account, report }: { account: Account; report: Report }) {
-  const [task, changeTask] = useState<'directory' | 'profile' | 'patient' | 'study' | 'account' | null>(null);
+  const [task, changeTask] = useState<'directory' | 'profile' | 'contacts' | 'patient' | 'study' | 'account' | null>(null);
   const [rows, setRows] = useState<ServerStudy[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [selected, setSelected] = useState('');
@@ -89,8 +90,9 @@ function Staff({ account, report }: { account: Account; report: Report }) {
   const [importing, setImporting] = useState<ServerStudy | null>(null);
   const [contextVersion, setContextVersion] = useState(0);
   const [grants, setGrants] = useState<{ id: string; doctor: string; revoked: boolean }[]>([]);
-  const [patient, setPatient] = useState<PatientRecord | null>(null);
-  function showPatient(record: PatientRecord) {
+  const [patient, setPatient] = useState<PatientDetails | null>(null);
+  const referral = patient ? referralFor(patient, doctors) : undefined;
+  function showPatient(record: PatientDetails) {
     setPatient(record);
     setTask('profile');
   }
@@ -117,23 +119,39 @@ function Staff({ account, report }: { account: Account; report: Report }) {
     {task === 'directory' && <PatientDirectory csrf={csrf} choose={showPatient} create={() => setTask('patient')} close={closeTask} />}
     {task === 'patient' && <TaskDialog title="Зарегистрировать пациента" onClose={closeTask}>
       <TaskForm title="Зарегистрировать пациента" submit={async (data, isActive) => {
-        const created = await api<PatientRecord>('/staff/patients', {
-          method: 'POST', csrf, body: { display_name: data.get('name'), birth_date: data.get('birth_date') },
+        const created = await api<PatientDetails>('/staff/patients', {
+          method: 'POST', csrf, body: { display_name: data.get('name'), birth_date: birthDate(data), ...contactData(data) },
         });
         if (isActive()) showPatient(created);
       }}>
         <Field name="name" label="ФИО пациента" />
-        <label className="field">Дата рождения<input className="profile-date" type="date" name="birth_date" required max={new Date().toISOString().slice(0, 10)} /></label>
-        <p className="form-intro">Сверьте ФИО и дату рождения с направлением. Номер анкеты присвоится автоматически.</p>
+        <div className="profile-pair">
+          <BirthField />
+          <ContactFields doctors={doctors} />
+        </div>
       </TaskForm>
     </TaskDialog>}
     {task === 'profile' && patient && <PatientProfile patient={patient} states={stateNames}
+      referral={referral} edit={() => setTask('contacts')}
       close={closeTask} back={() => setTask('directory')} add={() => setTask('study')}
       open={study => { closeTask(); void open(study.id, study); }} />}
+    {task === 'contacts' && patient && <TaskDialog title="Контакты и врач" onClose={() => setTask('profile')}>
+      <TaskForm title="Контакты и врач" submit={async (data, isActive) => {
+        const updated = await api<PatientDetails>(`/staff/patients/${patient.id}/contacts`, {
+          method: 'PUT', csrf, body: contactData(data),
+        });
+        if (isActive()) showPatient(updated);
+      }}>
+        <Identity patient={patient} />
+        <ContactFields doctors={doctors} patient={patient} />
+      </TaskForm>
+    </TaskDialog>}
     {task === 'study' && patient && <TaskDialog title="Зарегистрировать исследование" onClose={() => setTask('profile')}>
       <TaskForm title="Зарегистрировать исследование" submit={async (data, isActive) => {
         await api('/staff/studies', { method: 'POST', csrf, body: {
           patient_id: patient.id, title: data.get('title'), modality: data.get('modality'),
+          assign_referral: referral && data.has('assign_referral')
+            ? { doctor_id: referral.id, clinic_id: referral.clinic_id } : null,
         } });
         if (isActive()) setTask('profile');
         reload().catch(report);
@@ -141,12 +159,16 @@ function Staff({ account, report }: { account: Account; report: Report }) {
         <Identity patient={patient} />
         <Field name="title" label="Исследование" maxLength={200} />
         <label className="field">Тип исследования<select name="modality"><option>CBCT</option><option>OPG</option><option>IO</option></select></label>
+        {referral && <label className="review-confirm">
+          <input type="checkbox" name="assign_referral" />
+          <span>Назначить это исследование врачу<br /><strong>{doctorName(referral)}</strong></span>
+        </label>}
       </TaskForm>
     </TaskDialog>}
     {selected && <TaskDialog title="Назначить врачу" onClose={() => setSelected('')}><TaskForm title="Назначить врачу" submit={async (data, isActive) => {
       const person = doctors.find(d => `${d.id}:${d.clinic_id}` === data.get('doctor')); if (!person) throw new Error();
       await api(`/staff/studies/${selected}/assignments`, { method: 'POST', csrf, body: { doctor_id: person.id, clinic_id: person.clinic_id } }); if (isActive()) await open(selected); setContextVersion(v => v + 1);
-    }}><p>{selectedRecord?.title} · {selectedRecord?.local_identifier}</p><button className="btn" type="button" onClick={() => { const study = selectedRecord; if (study) { setSelected(''); setImporting(study); } }}><UiIcon name="upload" />Импорт DICOM</button><label className="field">Врач<select name="doctor" required><option value="">Выберите врача</option>{doctors.map(d => <option key={`${d.id}:${d.clinic_id}`} value={`${d.id}:${d.clinic_id}`}>{d.display_name}</option>)}</select></label>{grants.map(g => <div key={g.id} className="row between"><span>{g.doctor} · {g.revoked ? 'Отозвано' : 'Назначено'}</span>{!g.revoked && <button className="btn" type="button" onClick={async () => { try { await api(`/staff/assignments/${g.id}/revoke`, { method: 'POST', csrf }); await open(selected); setContextVersion(v => v + 1); } catch (e) { report(e); } }}>Отозвать</button>}</div>)}</TaskForm></TaskDialog>}
+    }}><p>{selectedRecord?.title} · {selectedRecord?.local_identifier}</p><button className="btn" type="button" onClick={() => { const study = selectedRecord; if (study) { setSelected(''); setImporting(study); } }}><UiIcon name="upload" />Импорт DICOM</button><label className="field">Врач<select name="doctor" required><option value="">Выберите врача</option>{doctors.map(d => <option key={`${d.id}:${d.clinic_id}`} value={`${d.id}:${d.clinic_id}`}>{doctorName(d)}</option>)}</select></label>{grants.map(g => <div key={g.id} className="row between"><span>{g.doctor} · {g.revoked ? 'Отозвано' : 'Назначено'}</span>{!g.revoked && <button className="btn" type="button" onClick={async () => { try { await api(`/staff/assignments/${g.id}/revoke`, { method: 'POST', csrf }); await open(selected); setContextVersion(v => v + 1); } catch (e) { report(e); } }}>Отозвать</button>}</div>)}</TaskForm></TaskDialog>}
     {importing && <TaskDialog title="Импорт DICOM" onClose={() => setImporting(null)}><ImportTask study={importing} csrf={csrf} onPublished={async () => { await reload(); setImporting(current => current?.id === importing.id ? { ...current, state: 'READY' } : current); }} /></TaskDialog>}
     {task === 'account' && <TaskDialog title="Создать проверенный аккаунт" onClose={() => setTask(null)}><AccountForm account={account} report={report} onSaved={reload} /></TaskDialog>}</>;
 }

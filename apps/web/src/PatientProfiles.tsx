@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, errorText, type Page, type ServerStudy } from './api';
+import { api, errorText, type Doctor, type Page, type ServerStudy } from './api';
+import { doctorName } from './PatientFields';
 import { TaskDialog } from './TaskDialog';
 import { UiIcon, initials } from './UiIcon';
 
@@ -8,6 +9,12 @@ export type PatientRecord = {
   local_identifier: string;
   display_name: string;
   birth_date: string | null;
+};
+
+export type PatientDetails = PatientRecord & {
+  phone: string | null;
+  referring_doctor_id: string | null;
+  referring_clinic_id: string | null;
 };
 
 export function Identity({ patient }: { patient: PatientRecord }) {
@@ -53,30 +60,42 @@ function Results<T extends { id: string }>({ path, empty, render, query, csrf }:
 
 export function PatientDirectory({ choose, create, close, csrf }: {
   csrf: string;
-  choose: (p: PatientRecord) => void; create: () => void; close: () => void;
+  choose: (p: PatientDetails) => void; create: () => void; close: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const [selection, setSelection] = useState<PatientRecord | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!selection) return;
+    const controller = new AbortController();
+    api<PatientDetails>(`/staff/patients/${selection.id}`, { signal: controller.signal })
+      .then(profile => { if (!controller.signal.aborted) choose(profile); })
+      .catch(e => { if (!controller.signal.aborted) { setError(errorText(e)); setSelection(null); } });
+    return () => controller.abort();
+  }, [selection, choose]);
   return <TaskDialog title="Пациенты" onClose={close}>
     <section className="panel panel-pad task-panel">
       <h2>Пациенты</h2>
       <div className="stack task-form">
         <label className="search"><UiIcon name="search" />
           <input type="search" aria-label="Поиск по ФИО или номеру анкеты" placeholder="Поиск по ФИО или номеру анкеты"
-            value={query} autoComplete="off" maxLength={160} onChange={event => setQuery(event.target.value)} />
+            value={query} autoComplete="off" maxLength={160} onChange={event => { setSelection(null); setError(''); setQuery(event.target.value); }} />
         </label>
         <Results<PatientRecord> key={query} path="/staff/patients/search" query={query} csrf={csrf}
           empty={query ? 'Пациенты не найдены.' : 'Пока нет анкет.'}
-          render={patient => <button onClick={() => choose(patient)}>
+          render={patient => <button onClick={() => { setError(''); setSelection(patient); }}>
             <Identity patient={patient} /><UiIcon name="open" />
           </button>} />
+        {error && <p className="error" role="alert">{error}</p>}
         <button className="btn" type="button" onClick={create}><UiIcon name="plus" />Новый пациент</button>
       </div>
     </section>
   </TaskDialog>;
 }
 
-export function PatientProfile({ patient, add, open, back, close, states }: {
-  patient: PatientRecord; add: () => void; open: (s: ServerStudy) => void;
+export function PatientProfile({ patient, add, edit, referral, open, back, close, states }: {
+  edit: () => void; referral?: Doctor;
+  patient: PatientDetails; add: () => void; open: (s: ServerStudy) => void;
   back: () => void; close: () => void; states: Record<string, string>;
 }) {
   return <TaskDialog title="Анкета пациента" onClose={close}>
@@ -84,6 +103,12 @@ export function PatientProfile({ patient, add, open, back, close, states }: {
       <h2>Анкета пациента</h2>
       <Identity patient={patient} />
       <div className="stack task-form">
+        <dl className="profile-contacts">
+          <dt>Телефон</dt><dd>{patient.phone || 'Не указан'}</dd>
+          <dt>Направивший врач</dt>
+          <dd>{referral ? doctorName(referral) : patient.referring_doctor_id ? 'Врач недоступен' : 'Без направления'}</dd>
+        </dl>
+        <button className="profile-edit" onClick={edit}>Изменить контакты и врача</button>
         <div className="workbench-actions">
           <button className="btn primary" onClick={add}><UiIcon name="plus" />Добавить исследование</button>
           <button className="btn" onClick={back}>Все пациенты</button>

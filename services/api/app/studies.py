@@ -9,10 +9,11 @@ from .models import Assignment, Clinic, Membership, Patient, Study, User
 from .policy import authorize_study, doctor_scope
 from .schemas import (
     AssignmentInput,
+    PatientContacts,
+    PatientDetails,
     PatientInput,
     PatientPage,
     PatientSearch,
-    PatientSummary,
     StudyInput,
     StudyPage,
     StudySummary,
@@ -103,7 +104,78 @@ def search_profiles(
     }
 
 
-@router.post("/api/staff/patients", status_code=201, response_model=PatientSummary)
+def active_doctor(db: Session, doctor_id: UUID, clinic_id: UUID) -> bool:
+    return (
+        db.scalar(
+            select(Membership.user_id)
+            .join(User)
+            .join(Clinic)
+            .where(
+                Membership.user_id == doctor_id,
+                Membership.clinic_id == clinic_id,
+                User.role == "doctor",
+                User.active.is_(True),
+                Membership.active.is_(True),
+                Clinic.active.is_(True),
+            )
+            .with_for_update(read=True)
+        )
+        is not None
+    )
+
+
+def validate_contacts(db: Session, data: PatientContacts):
+    doctor, clinic = data.referring_doctor_id, data.referring_clinic_id
+    if doctor is None and clinic is None:
+        return
+    if not doctor or not clinic or not active_doctor(db, doctor, clinic):
+        raise HTTPException(422, "REFERRAL_UNAVAILABLE")
+
+
+@router.get("/api/staff/patients/{patient_id}", response_model=PatientDetails)
+def profile(
+    patient_id: UUID,
+    request: Request,
+    ctx: Context = Depends(authenticated),
+    db: Session = Depends(database, scope="function"),
+):
+    require_role(ctx, "imaging_staff")
+    patient = db.get(Patient, patient_id)
+    if not patient:
+        raise HTTPException(404, "PATIENT_UNAVAILABLE")
+    audit(db, request, "patient.view", actor=ctx.user.id, patient=patient.id)
+    return patient
+
+
+@router.put("/api/staff/patients/{patient_id}/contacts", response_model=PatientDetails)
+def change_contacts(
+    patient_id: UUID,
+    data: PatientContacts,
+    request: Request,
+    ctx: Context = Depends(mutation),
+    db: Session = Depends(database, scope="function"),
+):
+    require_role(ctx, "imaging_staff")
+    patient = db.get(Patient, patient_id, with_for_update=True)
+    if not patient:
+        raise HTTPException(404, "PATIENT_UNAVAILABLE")
+    validate_contacts(db, data)
+    patient.phone = data.phone
+    patient.referring_doctor_id = data.referring_doctor_id
+    patient.referring_clinic_id = data.referring_clinic_id
+    audit(
+        db,
+        request,
+        "patient.contacts_updated",
+        actor=ctx.user.id,
+        patient=patient.id,
+        subject=data.referring_doctor_id,
+        clinic=data.referring_clinic_id,
+    )
+    return patient
+
+
+@router.post("/api/staff/patients", status_code=201, response_model=PatientDetails)
 def register_patient(
     data: PatientInput,
     request: Request,
@@ -113,14 +185,22 @@ def register_patient(
     require_role(ctx, "imaging_staff")
     if data.birth_date > request.app.state.now().date():
         raise HTTPException(422, "INVALID_BIRTH_DATE")
+    validate_contacts(db, data)
     patient = Patient(
-        display_name=data.display_name,
-        birth_date=data.birth_date,
+        **data.model_dump(),
         local_identifier="FD-" + uuid4().hex[:12].upper(),
     )
     db.add(patient)
     db.flush()
-    audit(db, request, "patient.registered", actor=ctx.user.id, patient=patient.id)
+    audit(
+        db,
+        request,
+        "patient.registered",
+        actor=ctx.user.id,
+        patient=patient.id,
+        subject=data.referring_doctor_id,
+        clinic=data.referring_clinic_id,
+    )
     return patient
 
 
@@ -132,12 +212,21 @@ def register_study(
     db: Session = Depends(database, scope="function"),
 ):
     require_role(ctx, "imaging_staff")
-    if not db.get(Patient, data.patient_id):
+    patient = db.get(Patient, data.patient_id, with_for_update={"read": True})
+    if not patient:
         raise HTTPException(404, "PATIENT_UNAVAILABLE")
-    study = Study(**data.model_dump(), created_at=request.app.state.now())
+    referral = data.assign_referral
+    if referral and (referral.doctor_id, referral.clinic_id) != (
+        patient.referring_doctor_id,
+        patient.referring_clinic_id,
+    ):
+        raise HTTPException(409, "REFERRAL_CHANGED")
+    study = Study(**data.model_dump(exclude={"assign_referral"}), created_at=request.app.state.now())
     db.add(study)
     db.flush()
     audit(db, request, "study.registered", actor=ctx.user.id, study=study.id)
+    if referral:
+        assign_doctor(db, request, ctx, study, referral)
     return {"id": str(study.id), "state": study.state}
 
 
@@ -176,21 +265,15 @@ def assign(
 ):
     require_role(ctx, "imaging_staff")
     study = db.get(Study, study_id, with_for_update=True)
-    doctor = db.get(User, data.doctor_id)
-    clinic = db.get(Clinic, data.clinic_id)
-    member = db.get(Membership, (data.doctor_id, data.clinic_id))
-    if (
-        not study
-        or study.state == "BLOCKED"
-        or not doctor
-        or not doctor.active
-        or doctor.role != "doctor"
-        or not clinic
-        or not clinic.active
-        or not member
-        or not member.active
-    ):
+    if not study:
         raise HTTPException(404, "ASSIGNMENT_UNAVAILABLE")
+    return assign_doctor(db, request, ctx, study, data)
+
+
+def assign_doctor(db: Session, request: Request, ctx: Context, study: Study, data: AssignmentInput):
+    if study.state == "BLOCKED" or not active_doctor(db, data.doctor_id, data.clinic_id):
+        raise HTTPException(404, "ASSIGNMENT_UNAVAILABLE")
+    study_id = study.id
     assignment = db.scalar(
         select(Assignment).where(
             Assignment.study_id == study_id,

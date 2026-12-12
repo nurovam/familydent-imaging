@@ -164,19 +164,45 @@ try:
         patient_form = staff.get_by_role("dialog", name="Зарегистрировать пациента", exact=True)
         expect(patient_form.get_by_label("Внутренний ID пациента")).to_have_count(0)
         patient_form.get_by_label("ФИО пациента").fill("Тестовый Пациент")
-        patient_form.get_by_label("Дата рождения").fill("2000-03-15")
+        birth = patient_form.get_by_label("Дата рождения")
+        birth.fill("29.02.2001")
+        birth.press("Tab")
+        assert not birth.evaluate("el => el.checkValidity()")
+        birth.fill("29.02.2000")
+        assert birth.evaluate("el => el.checkValidity()")
+        birth.fill("")
+        birth.press_sequentially("15032000")
+        birth.press("Tab")
+        assert birth.input_value() == "15.03.2000", "Day, month and year must accept continuous typing"
+        phone = patient_form.get_by_label("Телефон")
+        phone.fill("+992 (00) 000-00-00")
+        doctor_option = "SYNTHETIC doctor · SYNTHETIC BROWSER CLINIC"
+        patient_form.get_by_label("Направивший врач").select_option(label=doctor_option)
+        for width in (320, 768, 1440):
+            staff.set_viewport_size({"width": width, "height": 900})
+            assert patient_form.evaluate("el => el.scrollWidth <= el.clientWidth")
+            staff.screenshot(path=f"test-results/contacts-{width}.png")
         with staff.expect_response(
             lambda r: r.url.endswith("/staff/patients") and r.request.method == "POST"
         ) as saved:
             patient_form.get_by_role("button", name="Сохранить", exact=True).click()
+        assert saved.value.json()["birth_date"] == "2000-03-15"
         code = saved.value.json()["local_identifier"]
         assert code.startswith("FD-")
         profile = staff.get_by_role("dialog", name="Анкета пациента", exact=True)
         expect(profile.get_by_text("Тестовый Пациент", exact=True)).to_be_visible()
+        expect(profile.get_by_text("+992000000000", exact=True)).to_be_visible()
+        expect(profile.get_by_text(doctor_option, exact=True)).to_be_visible()
+        profile.get_by_role("button", name="Изменить контакты и врача").click()
+        edit = staff.get_by_role("dialog", name="Контакты и врач")
+        edit.get_by_label("Телефон").fill("000 00 00 01")
+        edit.get_by_role("button", name="Сохранить", exact=True).click()
+        expect(profile.get_by_text("000000001", exact=True)).to_be_visible()
         profile.get_by_role("button", name="Добавить исследование", exact=True).click()
         study_form = staff.get_by_role("dialog", name="Зарегистрировать исследование", exact=True)
         expect(study_form.get_by_text("Тестовый Пациент", exact=True)).to_be_visible()
         expect(study_form.get_by_label("Внутренний ID для выбора записи")).to_have_count(0)
+        expect(study_form.get_by_role("checkbox", name="Назначить")).not_to_be_checked()
         study_form.get_by_label("Исследование", exact=True).fill("SYNTHETIC BROWSER STUDY")
         study_form.get_by_role("button", name="Сохранить", exact=True).click()
         expect(profile.get_by_text("SYNTHETIC BROWSER STUDY", exact=True)).to_be_visible()
@@ -186,7 +212,7 @@ try:
         staff.route("**/api/staff/patients", lambda route: pending.append(route), times=1)
         new_patient.click()
         patient_form.get_by_label("ФИО пациента").fill("SYNTHETIC DELAYED")
-        patient_form.get_by_label("Дата рождения").fill("2000-03-15")
+        patient_form.get_by_label("Дата рождения").fill("15.03.2000")
         with staff.expect_request("**/api/staff/patients"):
             patient_form.get_by_role("button", name="Сохранить", exact=True).click()
         staff.keyboard.press("Escape")
@@ -194,6 +220,7 @@ try:
         staff.get_by_label("Поиск по ФИО или номеру анкеты").fill("Пациент")
         staff.get_by_role("button", name="Тестовый Пациент", exact=False).click()
         expect(profile.get_by_text("SYNTHETIC BROWSER STUDY", exact=True)).to_be_visible()
+        expect(profile.get_by_text("000000001", exact=True)).to_be_visible()
         with staff.expect_response("**/api/staff/patients") as late:
             pending[0].continue_()
         late.value.finished()
@@ -211,7 +238,7 @@ try:
         staff.screenshot(
             path="test-results/staff-before-assignment.png", full_page=True, mask=[staff.locator("input")]
         )
-        assignment_form.get_by_role("combobox").select_option(label="SYNTHETIC doctor")
+        assignment_form.get_by_role("combobox").select_option(label=doctor_option)
         assignment_form.get_by_role("button", name="Сохранить", exact=True).click()
         expect(assignment_form.get_by_role("button", name="Отозвать", exact=True)).to_be_visible()
         staff.get_by_role("button", name="Закрыть форму", exact=True).click()
