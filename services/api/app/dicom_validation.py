@@ -173,10 +173,11 @@ def originals(path: Path, kind: str) -> Iterator[bytes]:
                     or entry.flag_bits & 1
                     or stat.S_ISLNK(mode)
                     or (stat.S_IFMT(mode) not in {0, stat.S_IFREG})
-                    or entry.file_size > INSTANCE_LIMIT
                     or entry.file_size > max(entry.compress_size, 1) * 100
                 ):
                     raise InvalidDicom("UNSAFE_ARCHIVE")
+                if entry.file_size > INSTANCE_LIMIT:
+                    raise InvalidDicom("INSTANCE_LIMIT")
                 total += entry.file_size
                 if total > EXPANDED_LIMIT:
                     raise InvalidDicom("ARCHIVE_LIMIT")
