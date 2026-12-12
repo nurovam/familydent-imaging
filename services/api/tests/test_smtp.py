@@ -2,7 +2,6 @@
 
 import socket
 import ssl
-import subprocess
 import threading
 from contextlib import contextmanager
 from email import policy
@@ -14,40 +13,9 @@ import pytest
 from app import mail
 
 
-@pytest.fixture
-def cert(tmp_path):
-    key, crt = tmp_path / "key.pem", tmp_path / "cert.pem"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-            "-keyout",
-            str(key),
-            "-out",
-            str(crt),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=15,
-    )
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(crt, key)
-    return tls, str(crt)
-
-
 @contextmanager
-def server(cert, mode="starttls", reject=False):
-    tls, ca = cert
+def server(smtp_cert, mode="starttls", reject=False, on_auth=None, rcpt_error=False):
+    tls, ca = smtp_cert
     received = []
     commands = []
     errors = []
@@ -77,10 +45,18 @@ def server(cert, mode="starttls", reject=False):
                     continue
                 elif verb == "AUTH":
                     assert isinstance(conn, ssl.SSLSocket)
+                    if on_auth:
+                        on_auth()
                     response = b"535 sensitive SMTP response" if reject else b"235 ok"
+                elif verb == "RCPT" and rcpt_error:
+                    response = b"450 mailbox busy"
                 elif verb == "DATA":
                     conn.sendall(b"354 go\r\n")
-                    received.append(b"".join(iter(stream.readline, b".\r\n")))
+                    body = bytearray()
+                    while (chunk := stream.readline()) != b".\r\n":
+                        assert chunk
+                        body.extend(chunk)
+                    received.append(bytes(body))
                     response = b"250 accepted"
                 elif verb == "QUIT":
                     conn.sendall(b"221 bye\r\n")
@@ -121,8 +97,8 @@ def server(cert, mode="starttls", reject=False):
 
 
 @pytest.mark.parametrize("mode", ["starttls", "tls"])
-def test_smtp_neutral_message(cert, mode):
-    with server(cert, mode) as (env, commands, received):
+def test_smtp_neutral_message(smtp_cert, mode):
+    with server(smtp_cert, mode) as (env, commands, received):
         config = mail.config(env)
         assert "synthetic-only" not in repr(config)
         mail.deliver(config, "doctor@example.test", uuid4())
@@ -146,20 +122,20 @@ def test_smtp_neutral_message(cert, mode):
     }
 
 
-def test_check_auth_only_and_redaction(cert, capsys):
-    with server(cert) as (env, commands, received):
+def test_check_auth_only_and_redaction(smtp_cert, capsys):
+    with server(smtp_cert) as (env, commands, received):
         assert mail.run(["check"], env) == 0
     assert "AUTH" in commands and "MAIL" not in commands and not received
-    with server(cert, reject=True) as (env, commands, received):
+    with server(smtp_cert, reject=True) as (env, commands, received):
         assert mail.run(["check"], env) == 1
     result = capsys.readouterr()
     assert "AUTH_FAILED" in result.err and "sensitive" not in result.err
     assert "example.test" not in result.err + result.out and "synthetic-only" not in result.err + result.out
 
 
-def test_no_cleartext_or_untrusted_tls(cert):
+def test_no_cleartext_or_untrusted_tls(smtp_cert):
     for mode in ("plain", "tls"):
-        with server(cert, mode) as (env, commands, received):
+        with server(smtp_cert, mode) as (env, commands, received):
             if mode == "tls":
                 del env["FD_SMTP_CA_FILE"]
             assert mail.run(["check"], env) == 1
@@ -185,8 +161,8 @@ def test_disabled_and_invalid_config_never_connect(monkeypatch):
             mail.deliver(mail.config({**env, "FD_SMTP_ENABLED": "true"}), bad, uuid4())
 
 
-def test_explicit_self_test_only(cert):
-    with server(cert) as (env, commands, received):
+def test_explicit_self_test_only(smtp_cert):
+    with server(smtp_cert) as (env, commands, received):
         assert mail.run(["send-test"], env) == 0
     assert len(received) == 1
     msg = BytesParser(policy=policy.default).parsebytes(received[0])

@@ -11,7 +11,9 @@ def load_local_env():
     for line in path.read_text().splitlines():
         if line and not line.startswith("#"):
             key, value = line.split("=", 1)
-            os.environ.setdefault(key, value)
+            # Mailbox credentials belong only in the worker/CLI process environment.
+            if not key.startswith("FD_SMTP_"):
+                os.environ.setdefault(key, value)
     return path
 
 

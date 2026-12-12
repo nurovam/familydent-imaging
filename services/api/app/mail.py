@@ -6,7 +6,7 @@ import re
 import smtplib
 import ssl
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -86,7 +86,13 @@ def message(box: Mailbox, recipient: str, delivery_id: UUID) -> EmailMessage:
     return msg
 
 
-def deliver(box: Mailbox, recipient: str | None = None, delivery_id: UUID | None = None) -> None:
+def deliver(
+    box: Mailbox,
+    recipient: str | None = None,
+    delivery_id: UUID | None = None,
+    *,
+    before_send: Callable[[], bool] | None = None,
+) -> None:
     """No recipient means connection/authentication check only. Never retry ambiguous DATA."""
     msg = message(box, recipient, delivery_id or uuid4()) if recipient is not None else None
     sending = False
@@ -104,19 +110,23 @@ def deliver(box: Mailbox, recipient: str | None = None, delivery_id: UUID | None
             raise MailError("INVALID_CONFIG")
         client.login(box.user, box.password)
         if msg is not None:
+            if before_send is not None and not before_send():
+                raise MailError("ACCESS_CHANGED")
             sending = True
             client.send_message(msg)
     except smtplib.SMTPAuthenticationError:
         raise MailError("AUTH_FAILED") from None
     except (ssl.SSLError, smtplib.SMTPNotSupportedError):
         raise MailError("DELIVERY_UNKNOWN" if sending else "TLS_FAILED") from None
-    except smtplib.SMTPRecipientsRefused:
+    except smtplib.SMTPRecipientsRefused as error:
+        if any(400 <= code < 500 for code, _ in error.recipients.values()):
+            raise MailError("TEMPORARY") from None
         raise MailError("RECIPIENT_REFUSED") from None
     except smtplib.SMTPResponseException as error:
         raise MailError("TEMPORARY" if 400 <= error.smtp_code < 500 else "SMTP_REFUSED") from None
     except (OSError, smtplib.SMTPException):
         raise MailError("DELIVERY_UNKNOWN" if sending else "TEMPORARY") from None
-    except (ValueError, UnicodeError):
+    except ValueError:
         raise MailError("INVALID_CONFIG") from None
     finally:
         if client is not None:

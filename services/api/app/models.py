@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
@@ -173,3 +174,23 @@ class AuditEvent(Entity, Base):
     result: Mapped[str] = mapped_column(String(16))
     request_id: Mapped[str] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class DoctorNotice(Base):
+    __tablename__ = "doctor_notices"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('PENDING','SENDING','PREVIEW','SENT','FAILED','UNKNOWN','CANCELLED')",
+            name="notice_state",
+        ),
+        CheckConstraint("attempts BETWEEN 0 AND 3", name="notice_attempts"),
+        Index("ix_notice_due", "state", "due_at"),
+    )
+    assignment_id: Mapped[UUID] = mapped_column(ForeignKey("assignments.id"), primary_key=True)
+    delivery_id: Mapped[UUID] = mapped_column(unique=True)
+    recipient_digest: Mapped[str] = mapped_column(String(64))
+    smtp: Mapped[bool]
+    state: Mapped[str] = mapped_column(String(16))
+    attempts: Mapped[int]
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(32))
