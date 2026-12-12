@@ -216,24 +216,49 @@ try:
         from uuid import uuid4
 
         study_uid = "2.25." + str(uuid4().int)
+        # Exercise resume with a >4 MiB study. Only generated pixels are used.
+        from pydicom import dcmread
+
+        def large_slice(number):
+            ds = dcmread(BytesIO(fixture(number, "SYN-BROWSER-001", study_uid)))
+            ds.Rows = ds.Columns = 640
+            ds.PixelData *= 25
+            out = BytesIO()
+            ds.save_as(out, enforce_file_format=True)
+            return out.getvalue()
+
         with zipfile.ZipFile(payload, "w") as archive:
             for number in range(1, 9):
-                archive.writestr(f"slice-{number}.dcm", fixture(number, "SYN-BROWSER-001", study_uid))
+                archive.writestr(f"slice-{number}.dcm", large_slice(number))
         staff.get_by_label("DICOM или ZIP", exact=True).set_input_files(
             {"name": "synthetic.zip", "mimeType": "application/zip", "buffer": payload.getvalue()}
         )
         expect(staff.locator(".dicom-dropzone").get_by_text("synthetic.zip", exact=True)).to_be_visible()
-        # The response event fires on headers; only requestfinished guarantees its body is available.
-        with staff.expect_event(
-            "requestfinished",
-            predicate=lambda r: r.method == "POST" and r.url.endswith("/imports"),
-            timeout=15000,
-        ) as finished:
+        chunks = []
+        staff.on("request", lambda r: chunks.append(r.url.rsplit("/", 1)[1]) if "/chunks/" in r.url else None)
+        staff.route("**/chunks/1", lambda route: route.abort(), times=1)
+        with staff.expect_response(
+            lambda r: r.url.endswith("/uploads") and r.request.method == "POST", timeout=6000
+        ) as started:
             staff.get_by_role("button", name="Загрузить на проверку", exact=True).click()
-        uploaded = finished.value.response()
-        assert uploaded.status == 202
-        study_id = uploaded.json()["study_id"]
+        study_id = started.value.url.split("/")[-2]
+        expect(
+            staff.get_by_text("Передача прервана. Выберите тот же файл и продолжите загрузку.", exact=True)
+        ).to_be_visible()
+        staff.get_by_role("button", name="Закрыть форму", exact=True).click()
+        staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        staff.get_by_role("button", name="Импорт DICOM", exact=True).click()
+        expect(staff.get_by_text("Загрузка не завершена", exact=True)).to_be_visible()
+        for width in (320, 768, 1440):
+            staff.set_viewport_size({"width": width, "height": 900})
+            assert staff.get_by_role("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
+            staff.screenshot(path=f"test-results/resume-{width}.png")
+        staff.get_by_label("DICOM или ZIP", exact=True).set_input_files(
+            {"name": "synthetic.zip", "mimeType": "application/zip", "buffer": payload.getvalue()}
+        )
+        staff.get_by_role("button", name="Продолжить загрузку", exact=True).click()
         expect(staff.get_by_text("В очереди на проверку", exact=True)).to_be_visible()
+        assert chunks == ["0", "1", "1"], "Resume must only transmit the missing part"
         print("Browser checkpoint: worker start", flush=True)
         subprocess.run(
             [sys.executable, "-m", "app.worker", "--once"],
@@ -286,7 +311,7 @@ try:
 
         with zipfile.ZipFile(received.value.path()) as archive:
             assert sorted(hashlib.sha256(archive.read(n)).hexdigest() for n in archive.namelist()) == sorted(
-                hashlib.sha256(fixture(n, "SYN-BROWSER-001", study_uid)).hexdigest() for n in range(1, 9)
+                hashlib.sha256(large_slice(n)).hexdigest() for n in range(1, 9)
             )
         print("Browser checkpoint: download verified", flush=True)
         viewer = doctor.context.new_page()

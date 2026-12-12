@@ -1,23 +1,29 @@
 """One isolated local worker, bounded child per import; DB queue is durable."""
 
 import argparse
+import hashlib
+import re
 import resource
+import shutil
 import subprocess
 import sys
 import time
 import zipfile
-from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .dicom_validation import InvalidDicom, read_upload
+from .dicom_validation import CHUNK_SIZE, MIB, InvalidDicom, Validated, originals, read_upload
 from .imaging_storage import checksum, job_path, write_private
 from .models import AuditEvent, DicomImportJob, DicomInstance, Patient, Study
 from .runtime import local_settings
+
+ARCHIVE_LIMIT = 16 * 1024 * MIB
 
 
 def event(db: Session, job: DicomImportJob, action: str, result: str = "success"):
@@ -33,13 +39,63 @@ def event(db: Session, job: DicomImportJob, action: str, result: str = "success"
     )
 
 
+def retry_or_fail(db: Session, job: DicomImportJob, code: str):
+    job.attempts += 1
+    if job.attempts < 3:
+        job.retry_at = datetime.now(UTC) + timedelta(seconds=5 * job.attempts)
+        event(db, job, "import.retry", "deferred")
+    else:
+        job.state, job.error_code = "FAILED", code
+        event(db, job, "import.failed", "failed")
+
+
+def check_capacity(client: httpx.Client, items: list[Validated], job_id: UUID, directory: Path):
+    total = sum(item.size for item in items)
+    stats = client.get("/statistics")
+    stats.raise_for_status()
+    used = int(stats.json()["TotalDiskSize"])
+    free = shutil.disk_usage(directory).free
+    # Normally a single aggregate check suffices. Near a limit, account for a
+    # lost POST response and previous copies only after verifying their hashes.
+    needed = total
+    local = total
+    if used + total > ARCHIVE_LIMIT or free < 3 * total + 513 * MIB:
+        for item in items:
+            path = directory / f"{uuid5(job_id, item.sop_uid)}.bin"
+            if path.exists() and checksum(path) == item.sha256:
+                local -= item.size
+            found = client.post("/tools/lookup", content=item.sop_uid)
+            found.raise_for_status()
+            for match in found.json():
+                if match["Type"] == "Instance":
+                    verify_archived(client, str(match["ID"]), item)
+                    needed -= item.size
+                    break
+    if used + needed > ARCHIVE_LIMIT:
+        raise InvalidDicom("ARCHIVE_FULL")
+    if free < local + needed + total + 513 * MIB:
+        raise InvalidDicom("LOCAL_STORAGE_LIMIT")
+
+
+def verify_archived(client: httpx.Client, oid: str, item: Validated):
+    if not re.fullmatch(r"[0-9a-f-]{40,64}", oid):
+        raise InvalidDicom("ARCHIVE_FAILED")
+    digest = hashlib.sha256()
+    with client.stream("GET", f"/instances/{oid}/file") as original:
+        original.raise_for_status()
+        for chunk in original.iter_bytes():
+            digest.update(chunk)
+    if digest.hexdigest() != item.sha256:
+        raise InvalidDicom("ARCHIVE_CONFLICT")
+
+
 def process_job(engine, settings: Settings, job_id: UUID):
     with Session(engine) as db, db.begin():
         # Rollback on a process crash leaves QUEUED, and no READY transition is possible.
         job = db.get(DicomImportJob, job_id, with_for_update=True)
         if not job or job.state != "QUEUED":
             return
-        study = db.get(Study, job.study_id, with_for_update=True)
+        study = db.get(Study, job.study_id, with_for_update={"key_share": True})
         assert study is not None
         patient = db.get(Patient, study.patient_id)
         assert patient is not None
@@ -48,7 +104,18 @@ def process_job(engine, settings: Settings, job_id: UUID):
         try:
             if study.state != "REGISTERED":
                 raise InvalidDicom("STUDY_NOT_REGISTERED")
-            items = read_upload(directory / "upload.bin", job.kind, patient.local_identifier)
+            source = directory / "upload.bin"
+            if job.upload_size is not None and source.stat().st_size != job.upload_size:
+                raise InvalidDicom("UPLOAD_CHANGED")
+            if job.chunk_hashes:
+                with source.open("rb") as stream:
+                    for digest in job.chunk_hashes.split(","):
+                        if hashlib.sha256(stream.read(CHUNK_SIZE)).hexdigest() != digest:
+                            raise InvalidDicom("UPLOAD_CHANGED")
+            items = read_upload(source, job.kind, patient.local_identifier)
+            modalities = {"CBCT": {"CT"}, "OPG": {"DX", "CR"}}.get(study.modality, {study.modality})
+            if any(item.modality not in modalities for item in items):
+                raise InvalidDicom("MODALITY_MISMATCH")
             uid = items[0].study_uid
             if study.dicom_uid and study.dicom_uid != uid:
                 raise InvalidDicom("STUDY_UID_MISMATCH")
@@ -63,58 +130,75 @@ def process_job(engine, settings: Settings, job_id: UUID):
             with httpx.Client(
                 base_url=settings.orthanc_url, timeout=15, trust_env=False, follow_redirects=False
             ) as client:
-                for item in items:
+                zip_path = directory / "originals.bin"
+                zip_path.unlink(missing_ok=True)  # Only uncommitted generated output of this queued job
+                check_capacity(client, items, job.id, directory)
+                for item, data in zip(items, originals(source, job.kind), strict=True):
+                    if hashlib.sha256(data).hexdigest() != item.sha256:
+                        raise InvalidDicom("UPLOAD_CHANGED")
                     response = client.post(
-                        "/instances", content=item.data, headers={"Content-Type": "application/dicom"}
+                        "/instances", content=data, headers={"Content-Type": "application/dicom"}
                     )
                     response.raise_for_status()
                     result = response.json()
                     oid = str(result["ID"])
-                    import re
 
-                    if not re.fullmatch(r"[0-9a-f-]{40,64}", oid):
-                        raise InvalidDicom("ARCHIVE_FAILED")
-                    # Orthanc never overwrites. Detect pre-existing, differing originals.
-                    original = client.get(f"/instances/{oid}/file")
-                    original.raise_for_status()
-                    import hashlib
-
-                    if hashlib.sha256(original.content).hexdigest() != item.sha256:
-                        raise InvalidDicom("ARCHIVE_CONFLICT")
+                    verify_archived(client, oid, item)
                     instance = DicomInstance(
-                        id=uuid4(),
+                        id=uuid5(job.id, item.sop_uid),
                         job_id=job.id,
                         study_id=study.id,
                         series_uid=item.series_uid,
                         sop_uid=item.sop_uid,
                         orthanc_id=oid,
                         sha256=item.sha256,
-                        size=len(item.data),
+                        size=item.size,
+                        frames=item.frames,
                     )
                     created.append(instance)
-                    write_private(directory / f"{instance.id}.bin", item.data)
+                    target = directory / f"{instance.id}.bin"
+                    if target.exists():
+                        if checksum(target) != item.sha256:
+                            raise InvalidDicom("ARCHIVE_CONFLICT")
+                    else:
+                        write_private(target, data)
+                    del response, data
             # Deterministic archive, originals unchanged; no licensed Viewer or extra files.
-            zip_path = directory / "originals.bin"
-            zip_path.unlink(missing_ok=True)  # Only an uncommitted generated temporary artifact.
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
-                for instance, item in zip(created, items, strict=True):
+                for instance in created:
                     info = zipfile.ZipInfo(str(instance.id) + ".dcm", date_time=(1980, 1, 1, 0, 0, 0))
-                    archive.writestr(info, item.data)
+                    with (directory / f"{instance.id}.bin").open("rb") as src, archive.open(info, "w") as out:
+                        shutil.copyfileobj(src, out, length=MIB)
             zip_path.chmod(0o600)
+            archive_digest, archive_size = checksum(zip_path), zip_path.stat().st_size
             db.add_all(created)
             # Reserve this UID while awaiting explicit staff review; prevents cross-study races.
+            job.retry_at = None
             study.dicom_uid = uid
             job.study_uid, job.state = uid, "REVIEW"
-            job.zip_sha256, job.zip_size = checksum(zip_path), zip_path.stat().st_size
+            job.zip_sha256, job.zip_size = archive_digest, archive_size
             event(db, job, "import.validated")
-        except (InvalidDicom, httpx.HTTPError, OSError, ValueError, KeyError):
+        except httpx.HTTPError:
+            retry_or_fail(db, job, "ARCHIVE_FAILED")
+        except (InvalidDicom, OSError, ValueError, KeyError) as error:
             # No parser/HTTP response body, filenames, or PHI in errors/logs.
-            import sys
-
-            error = sys.exception()
             job.state = "FAILED"
             job.error_code = str(error) if isinstance(error, InvalidDicom) else "ARCHIVE_FAILED"
             event(db, job, "import.failed", "failed")
+
+
+def expire_uploads(engine, now: datetime):
+    # Release stalled reservations only. Retention of private bytes is a separate policy.
+    with Session(engine) as db, db.begin():
+        for job in db.scalars(
+            select(DicomImportJob)
+            .where(
+                DicomImportJob.state == "UPLOADING", DicomImportJob.last_chunk_at <= now - timedelta(hours=24)
+            )
+            .with_for_update(skip_locked=True)
+        ):
+            job.state, job.error_code = "FAILED", "UPLOAD_EXPIRED"
+            event(db, job, "import.expired", "failed")
 
 
 def main():
@@ -128,7 +212,7 @@ def main():
     if args.job:
         # Resource containment supplements file/count/expansion limits, not a sandbox for clinical data.
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
-        resource.setrlimit(resource.RLIMIT_CPU, (45, 45))
+        resource.setrlimit(resource.RLIMIT_CPU, (240, 240))
         process_job(engine, settings, args.job)
         engine.dispose()
         return
@@ -137,10 +221,15 @@ def main():
             if not guard.scalar(text("SELECT pg_try_advisory_lock(736245910)")):
                 raise SystemExit("A local imaging worker is already running")
             while True:
+                expire_uploads(engine, datetime.now(UTC))
                 with Session(engine) as db:
                     job_id = db.scalar(
                         select(DicomImportJob.id)
-                        .where(DicomImportJob.state == "QUEUED")
+                        .where(
+                            DicomImportJob.state == "QUEUED",
+                            DicomImportJob.retry_at.is_(None)
+                            | (DicomImportJob.retry_at <= datetime.now(UTC)),
+                        )
                         .order_by(DicomImportJob.created_at)
                         .limit(1)
                     )
@@ -148,7 +237,7 @@ def main():
                     try:
                         result = subprocess.run(
                             [sys.executable, "-m", "app.worker", "--job", str(job_id)],
-                            timeout=60,
+                            timeout=600,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             check=False,
@@ -160,8 +249,7 @@ def main():
                         with Session(engine) as db, db.begin():
                             job = db.get(DicomImportJob, job_id, with_for_update=True)
                             if job and job.state == "QUEUED":
-                                job.state, job.error_code = "FAILED", "WORKER_LIMIT"
-                                event(db, job, "import.failed", "failed")
+                                retry_or_fail(db, job, "WORKER_LIMIT")
                 if args.once:
                     break
                 time.sleep(1)

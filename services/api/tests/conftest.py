@@ -115,3 +115,35 @@ def login(env, name="doctor"):
     me = client.get("/api/auth/me").json()
     client.headers["X-CSRF-Token"] = me["csrf_token"]
     return secret
+
+
+@pytest.fixture
+def imaging(env, tmp_path):
+    import zipfile
+    from dataclasses import replace
+    from io import BytesIO
+    from uuid import uuid4
+
+    from app.synthetic_dicom import fixture
+
+    env["app"].state.settings = replace(env["app"].state.settings, imaging_root=str(tmp_path))
+    login(env, "staff")
+    c = env["client"]
+    patient = c.post(
+        "/api/staff/patients", json={"local_identifier": "SYN-IMPORT-001", "display_name": "SYNTHETIC IMPORT"}
+    ).json()["id"]
+    sid = c.post(
+        "/api/staff/studies", json={"patient_id": patient, "title": "SYNTHETIC CT", "modality": "CBCT"}
+    ).json()["id"]
+    aid = c.post(
+        f"/api/staff/studies/{sid}/assignments",
+        json={"doctor_id": env["ids"]["doctor"], "clinic_id": env["ids"]["clinic"]},
+    ).json()["id"]
+    uid = "2.25." + str(uuid4().int)
+    data = [fixture(n, "SYN-IMPORT-001", uid) for n in range(1, 9)]
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for n, item in enumerate(data):
+            archive.writestr(f"slice-{n}.dcm", item)
+    env.update(sid=sid, aid=aid, uid=uid, data=data, archive=output.getvalue())
+    return env

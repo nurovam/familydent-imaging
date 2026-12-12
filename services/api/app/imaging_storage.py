@@ -23,9 +23,12 @@ def job_path(settings: Settings, job_id: UUID) -> Path:
 
 
 def write_private(path: Path, data: bytes):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    # Only the temporary copy can be incomplete after a crash.
+    temp = path.with_suffix(".part")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as target:
         target.write(data)
+    temp.replace(path)
 
 
 def checksum(path: Path) -> str:
