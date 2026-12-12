@@ -288,6 +288,34 @@ try:
         expect(reason).to_be_visible(timeout=10000)
         expect(staff.get_by_role("button", name="Подтвердить исследование")).to_have_count(0)
 
+        # No identity tags: the usual confirmation cannot publish this study by itself.
+        anonymous = dcmread(BytesIO(fixture(1, "SYN-BROWSER-001", "2.25." + str(uuid4().int))))
+        del anonymous.PatientID
+        del anonymous.PatientName
+        del anonymous.PatientBirthDate
+        output = BytesIO()
+        anonymous.save_as(output, enforce_file_format=True)
+        staff.get_by_label("DICOM или ZIP", exact=True).set_input_files(
+            {"name": "anonymous.dcm", "mimeType": "application/dicom", "buffer": output.getvalue()}
+        )
+        staff.get_by_role("button", name="Загрузить на проверку", exact=True).click()
+        expect(staff.get_by_text("В очереди на проверку", exact=True)).to_be_visible()
+        process_upload()
+        expect(staff.get_by_text("Нужна ручная сверка", exact=True)).to_be_visible(timeout=10000)
+        expect(staff.get_by_text("В DICOM нет PatientID.", exact=False)).to_be_visible()
+        publish = staff.get_by_role("button", name="Подтвердить исследование")
+        staff.get_by_role("checkbox", name="Я сверил данные с направлением").check()
+        expect(publish).to_be_disabled()
+        staff.get_by_role("checkbox", name="Я сверил исследование в исходной системе").check()
+        expect(publish).to_be_enabled()
+        for width in (320, 768, 1440):
+            staff.set_viewport_size({"width": width, "height": 900})
+            assert staff.get_by_role("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
+            staff.screenshot(path=f"test-results/manual-review-{width}.png")
+        staff.once("dialog", lambda dialog: dialog.accept())
+        staff.get_by_role("button", name="Отклонить импорт").click()
+        expect(staff.get_by_text("Импорт отклонён.", exact=False)).to_be_visible()
+
         def large_slice(number):
             ds = dcmread(BytesIO(fixture(number, "SYN-BROWSER-001", study_uid)))
             ds.Rows = ds.Columns = 640
@@ -356,6 +384,8 @@ try:
         expect(staff.get_by_text("PatientID в DICOM: SYN-BROWSER-001", exact=True)).to_be_visible()
         expect(staff.get_by_text("Тестовый Пациент · 15.03.2000", exact=True)).to_be_visible()
         expect(staff.get_by_role("button", name="Отклонить импорт")).to_be_visible()
+        expect(staff.get_by_role("checkbox")).not_to_be_checked()
+        expect(staff.get_by_text("Нужна ручная сверка", exact=True)).to_have_count(0)
         staff.get_by_role("checkbox").check()
         staff.get_by_role("button", name="Подтвердить исследование", exact=True).click()
         expect(staff.get_by_text("Доступно врачу", exact=True)).to_be_visible()

@@ -26,6 +26,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
 
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === 'PATIENT_REVIEW_REQUIRED') return 'Откройте импорт заново и подтвердите ручную сверку.';
+    if (error.code === 'PATIENT_MISMATCH') return 'PatientID конфликтует с анкетой. Публикация заблокирована.';
     if (error.code === 'REFERRAL_CHANGED') return 'Врач в анкете изменился. Откройте анкету заново.';
     if (error.code === 'REFERRAL_UNAVAILABLE' || error.code === 'ASSIGNMENT_UNAVAILABLE') return 'Назначение недоступно. Проверьте врача и клинику.';
     if (error.status === 429) return 'Слишком много попыток. Повторите через 15 минут.';

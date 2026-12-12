@@ -60,9 +60,10 @@ class Validated:
     series_uid: str
     sop_uid: str
     sha256: str
-    patient_id: str
+    patient_id: str | None
     patient_name: str
     birth_date: str
+    identity_removed: bool
 
 
 def valid_uid(value: str) -> bool:
@@ -184,13 +185,11 @@ def validate_stream(
             if not all(valid_uid(uid) for uid in uids):
                 raise InvalidDicom("INVALID_UID")
             external = ds.get("PatientID")
-            if (
-                not isinstance(external, str)
-                or not external.strip()
-                or len(external) > 64
-                or not external.isprintable()
-                or (patient_id is not None and external != patient_id)
-            ):
+            if external is not None:
+                if not isinstance(external, str) or len(external) > 64 or not external.isprintable():
+                    raise InvalidDicom("INVALID_PATIENT_ID")
+                external = external if external.strip() else None
+            if external and patient_id is not None and external != patient_id:
                 raise InvalidDicom("PATIENT_MISMATCH")
             if str(ds.file_meta.MediaStorageSOPInstanceUID) != uids[2]:
                 raise InvalidDicom("INVALID_UID")
@@ -254,8 +253,9 @@ def validate_stream(
                 uids[2],
                 stream_digest(source),
                 external,
-                str(ds.get("PatientName", "")),
-                str(ds.get("PatientBirthDate", "")),
+                str(ds.get("PatientName") or ""),
+                str(ds.get("PatientBirthDate") or ""),
+                ds.get("PatientIdentityRemoved") == "YES",
             )
     except InvalidDicom:
         raise

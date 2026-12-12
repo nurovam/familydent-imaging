@@ -34,6 +34,7 @@ def job_summary(db: Session, job: DicomImportJob, actor: UUID):
         if job.state == "REVIEW"
         else None,
         "dicom_patient_id": job.dicom_patient_id if job.state == "REVIEW" else None,
+        "patient_warnings": job.patient_warnings if job.state == "REVIEW" else [],
         "can_resume": job.state == "UPLOADING" and job.created_by == actor,
         "next_chunk": job.next_chunk,
         "frames": db.scalar(select(func.sum(DicomInstance.frames)).where(DicomInstance.job_id == job.id))
@@ -355,7 +356,9 @@ def reject_review(
 
 
 class ConfirmImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     confirmed: bool = Field(strict=True)
+    manual_patient_confirmed: bool = Field(default=False, strict=True)
 
 
 @router.post("/api/staff/studies/{study_id}/imports/{job_id}/publish")
@@ -382,16 +385,30 @@ def publish(
         or not job.zip_sha256
     ):
         raise HTTPException(409, "IMPORT_NOT_REVIEWABLE")
+    manual = bool(job.patient_warnings)
+    if manual != data.manual_patient_confirmed:
+        raise HTTPException(409, "PATIENT_REVIEW_REQUIRED")
     patient = db.get(Patient, study.patient_id, with_for_update={"key_share": True})
-    if (
-        not patient
-        or not job.dicom_patient_id
-        or patient.dicom_patient_id not in {None, job.dicom_patient_id}
-    ):
+    if not patient or (not job.dicom_patient_id and "ID_MISSING" not in job.patient_warnings):
         raise HTTPException(409, "PATIENT_MISMATCH")
-    if patient.dicom_patient_id is None:
-        if db.scalar(select(Patient.id).where(Patient.dicom_patient_id == job.dicom_patient_id)):
+    if job.dicom_patient_id:
+        if patient.dicom_patient_id not in {None, job.dicom_patient_id} or db.scalar(
+            select(Patient.id).where(
+                Patient.id != patient.id, Patient.dicom_patient_id == job.dicom_patient_id
+            )
+        ):
             raise HTTPException(409, "PATIENT_MISMATCH")
+    if manual:
+        # The attestation applies only to this study. Never bind a pseudonym.
+        audit(
+            db,
+            request,
+            "import.patient_confirmed_manually",
+            actor=ctx.user.id,
+            patient=patient.id,
+            study=study.id,
+        )
+    elif patient.dicom_patient_id is None:
         patient.dicom_patient_id = job.dicom_patient_id
         audit(db, request, "patient.dicom_linked", actor=ctx.user.id, patient=patient.id, study=study.id)
     job.state, study.state = "PUBLISHED", "READY"

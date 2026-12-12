@@ -49,7 +49,7 @@ def test_new_patient_search_and_history(env):
         assert c.get(history).status_code == 403
 
 
-def send(env, p, ids, name="Тест^Анна", birth="19920304", uid=None):
+def send(env, p, ids, name="Тест^Анна", birth="19920304", uid=None, removed=False):
     c = env["client"]
     sid = study(c, p)
     uid = uid or "2.25." + str(uuid4().int)
@@ -58,8 +58,14 @@ def send(env, p, ids, name="Тест^Анна", birth="19920304", uid=None):
         for i, pid in enumerate(ids, 1):
             ds = dcmread(BytesIO(fixture(i, pid, uid)))
             ds.SpecificCharacterSet = "ISO_IR 192"
-            ds.PatientName = name
-            ds.PatientBirthDate = birth
+            ds.PatientName = name[i - 1] if isinstance(name, list) else name
+            ds.PatientBirthDate = birth[i - 1] if isinstance(birth, list) else birth
+            if pid is None:
+                del ds.PatientID
+                del ds.PatientName
+                del ds.PatientBirthDate
+            if removed:
+                ds.PatientIdentityRemoved = "YES"
             out = BytesIO()
             ds.save_as(out, enforce_file_format=True)
             archive.writestr(f"{i}.dcm", out.getvalue())
@@ -94,19 +100,87 @@ def test_bind_only_after_review_and_preserve_scope(profiles):
         assert c.post(link, json={"confirmed": True}).status_code == 409
 
 
-def test_refuse_mixed_or_unverified_first_upload(profiles):
+def test_refuse_mixed_identities_even_with_manual_confirmation(profiles):
     e = profiles
     p = create(e["client"])
     for args in [
         (["SYN-A", "SYN-B"],),
-        ([""],),
-        (["SYN-A"], ""),
-        (["SYN-A"], "Тест^Борис"),
-        (["SYN-A"], "Тест^Анна", ""),
-        (["SYN-A"], "Тест^Анна", "19920305"),
+        (["", "SYN-B"],),
+        (["", ""], ["Тест^Анна", "Тест^Борис"]),
+        (["SYN-A"] * 2, "Тест^Анна", ["19920304", "19920305"]),
     ]:
-        result, _ = send(e, p, *args)
+        result, link = send(e, p, *args)
         assert result["state"] == "FAILED" and result["error_code"] == "PATIENT_MISMATCH"
+        assert e["client"].post(link, json=MANUAL).status_code == 409
+
+
+MANUAL = {"confirmed": True, "manual_patient_confirmed": True}
+
+
+@pytest.mark.parametrize(
+    ("fields", "warnings"),
+    [
+        ({"ids": [None, None]}, ["ID_MISSING", "NAME_MISSING", "BIRTH_MISSING"]),
+        ({"ids": [""]}, ["ID_MISSING"]),
+        ({"name": ""}, ["NAME_MISSING"]),
+        ({"name": "Тест^Борис"}, ["NAME_DIFFERENT"]),
+        ({"birth": ""}, ["BIRTH_MISSING"]),
+        ({"birth": "19920305"}, ["BIRTH_DIFFERENT"]),
+        ({"removed": True}, ["DEIDENTIFIED"]),
+    ],
+)
+def test_manual_review_is_explicit_audited_and_study_only(profiles, fields, warnings):
+    e = profiles
+    c = e["client"]
+    p = create(c)
+    job, url = send(e, p, **{"ids": ["SYN-UNVERIFIED"], **fields})
+    assert job["state"] == "REVIEW" and job["patient_warnings"] == warnings
+    assert "Борис" not in str(job) and "19920305" not in str(job)
+    assert c.post(url, json={"confirmed": True}).status_code == 409
+    assert c.post(url, json={**MANUAL, "confirmed": False}).status_code == 409
+    assert c.post(url, json={**MANUAL, "manual_patient_confirmed": "true"}).status_code == 422
+    login(e, "doctor")
+    assert c.post(url, json=MANUAL).status_code == 403
+    assert c.get(f"/api/doctor/studies/{job['study_id']}/imaging").status_code == 404
+    e["clock"][0] = e["clock"][0].replace(second=30)
+    login(e, "staff")
+    assert c.post(url, json=MANUAL).status_code == 200
+    assert c.post(url, json=MANUAL).status_code == 409
+    with Session(e["engine"]) as db:
+        assert db.get(Patient, UUID(p["id"])).dicom_patient_id is None
+        event = db.scalars(
+            select(AuditEvent).where(AuditEvent.action == "import.patient_confirmed_manually")
+        ).one()
+        assert str(event.actor_id) == e["ids"]["staff"]
+        assert str(event.patient_id) == p["id"] and str(event.study_id) == job["study_id"]
+
+
+def test_manual_review_conflict_rechecked_on_publish(profiles):
+    e = profiles
+    c = e["client"]
+    p, other = create(c), create(c)
+    job, url = send(e, p, ["SYN-RESERVED"], name="")
+    assert job["state"] == "REVIEW"
+    assert send(e, other, ["SYN-RESERVED"], birth="")[0]["state"] == "FAILED"
+    with Session(e["engine"]) as db, db.begin():
+        db.get(Patient, UUID(other["id"])).dicom_patient_id = "SYN-RESERVED"
+    assert c.post(url, json=MANUAL).status_code == 409
+    assert c.post(url.removesuffix("publish") + "reject").status_code == 200
+
+
+def test_missing_id_preserves_existing_link_and_rejects_foreign_id(profiles):
+    e = profiles
+    c = e["client"]
+    p = create(c)
+    _, url = send(e, p, ["SYN-KNOWN"])
+    assert c.post(url, json={"confirmed": True}).status_code == 200
+    job, url = send(e, p, [None])
+    assert job["state"] == "REVIEW" and not job["dicom_patient_id"]
+    assert c.post(url, json=MANUAL).status_code == 200
+    with Session(e["engine"]) as db:
+        assert db.get(Patient, UUID(p["id"])).dicom_patient_id == "SYN-KNOWN"
+    job, url = send(e, p, ["SYN-WRONG"], name="")
+    assert job["state"] == "FAILED" and c.post(url, json=MANUAL).status_code == 409
 
 
 def test_reject_review_releases_patient_study_and_instances(profiles):
@@ -238,3 +312,18 @@ def test_validate_profile_phone_and_membership(env):
         == 404
     )
     assert c.get("/api/staff/studies").json()["total"] == 0
+
+
+def test_rejected_anonymous_uid_cannot_change_archive_identity(profiles):
+    e = profiles
+    c = e["client"]
+    p = create(c)
+    job, url = send(e, p, [None])
+    assert job["state"] == "REVIEW"
+    assert c.post(url.removesuffix("publish") + "reject").status_code == 200
+    conflict, publish = send(e, p, ["SYN-CHANGED"], uid=job["study_uid"])
+    assert conflict["error_code"] == "ARCHIVE_IDENTITY_CONFLICT"
+    assert c.post(publish, json=MANUAL).status_code == 409
+    retry, publish = send(e, p, [None], uid=job["study_uid"])
+    assert retry["state"] == "REVIEW"
+    assert c.post(publish, json=MANUAL).status_code == 200
