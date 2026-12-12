@@ -1,7 +1,7 @@
 import { UiIcon } from './UiIcon';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, errorText, type ServerStudy } from './api';
-import { uploadDicom, uploadError } from './dicomUpload';
+import { instanceLimitMiB, uploadDicom, uploadError } from './dicomUpload';
 
 type ImportJob = { birth_date: string | null; dicom_patient_id: string | null; frames: number; can_resume: boolean; id: string; state: string; study_uid: string | null; instances: number; error_code: string | null };
 const states: Record<string, string> = { UPLOADING: 'Загрузка не завершена', QUEUED: 'В очереди на проверку', REVIEW: 'Ожидает подтверждения', FAILED: 'Проверка не пройдена', PUBLISHED: 'Доступно врачу' };
@@ -10,13 +10,17 @@ const failures: Record<string, string> = {
   UPLOAD_CANCELLED: 'Загрузка отменена.',
   UPLOAD_EXPIRED: 'Прошло 24 часа без передачи данных. Начните заново.',
   MODALITY_MISMATCH: 'Тип снимка не совпадает с зарегистрированным исследованием.',
-  INSTANCE_LIMIT: 'В ZIP есть файл больше 64 МиБ после распаковки. Экспортируйте исследование отдельными DICOM-срезами и соберите их в один ZIP.',
+  INSTANCE_LIMIT: `При этой загрузке файл превысил допустимый размер. Текущий лимит на один файл после распаковки — ${instanceLimitMiB} МиБ.`,
+  INVALID_DICOM: 'Не удалось прочитать DICOM. Убедитесь, что в ZIP только снимки одного исследования без дополнительных файлов.',
+  PIXEL_LIMIT: 'Превышен размер кадра или общий объём распакованных пикселей.',
+  INVALID_FRAMES: 'Не удалось сверить число кадров и структуру DICOM.',
+  INVALID_PIXELS: 'Размер данных снимка не совпадает с параметрами кадров.',
   ARCHIVE_LIMIT: 'ZIP должен содержать от 1 до 2048 файлов общим объёмом до 1 ГиБ после распаковки.',
   ARCHIVE_FAILED: 'Не удалось сохранить исследование в архиве. Сообщите администратору.',
   ARCHIVE_FULL: 'Архив заполнен. Сообщите администратору.',
   LOCAL_STORAGE_LIMIT: 'Недостаточно места для обработки. Сообщите администратору.',
   UPLOAD_CHANGED: 'Контрольная сумма файла изменилась. Начните заново.',
-  PATIENT_MISMATCH: 'Не удалось сверить пациента. Проверьте ФИО, дату рождения и PatientID в файлах DICOM.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Не удалось принять ZIP. Проверьте размер каждого файла (до 64 МиБ), отсутствие записей папок, ссылок и пароля. Поддерживаются Store и Deflate.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
+  PATIENT_MISMATCH: 'Не удалось сверить пациента. Проверьте ФИО, дату рождения и PatientID в файлах DICOM.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Не удалось принять ZIP. Проверьте размер файлов, отсутствие записей папок, ссылок и пароля. Поддерживаются Store и Deflate.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
 
 export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; csrf: string; onPublished: () => Promise<void> }) {
   const [jobs, setJobs] = useState<ImportJob[]>([]);
@@ -93,7 +97,7 @@ export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; c
     } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); }
   }
   const phase = jobs.some(j => j.state === 'PUBLISHED') ? 2 : jobs.some(j => ['QUEUED', 'REVIEW'].includes(j.state)) ? 1 : 0;
-  return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. ZIP до 1 ГиБ. Каждый файл DICOM, в том числе внутри ZIP, — до 64 МиБ после распаковки. Файлы станут доступны врачу после проверки и подтверждения.</p>
+  return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. ZIP до 1 ГиБ. Каждый файл DICOM, в том числе внутри ZIP, — до {instanceLimitMiB} МиБ после распаковки. Файлы станут доступны врачу после проверки и подтверждения.</p>
     {study.state === 'REGISTERED' && (!incomplete || incomplete.can_resume) && !jobs.some(j => ['QUEUED', 'REVIEW', 'PUBLISHED'].includes(j.state)) && <form className="stack task-form" onSubmit={upload}><label className="dicom-dropzone"><UiIcon name="upload" /><strong>{fileName || 'Выберите DICOM или ZIP'}</strong><span>{fileName ? 'Нажмите, чтобы заменить файл' : 'Один файл или архив'}</span><span className="file-picker-label">Выбрать файл</span><input name="dicom" type="file" aria-label="DICOM или ZIP" accept=".dcm,.dicom,.zip" disabled={busy} onChange={event => setFileName(event.target.files?.[0]?.name ?? '')} required /></label><button className="btn primary" disabled={busy}>{busy ? 'Загрузка…' : incomplete ? 'Продолжить загрузку' : 'Загрузить на проверку'}</button></form>}
     {jobs.map(job => <div key={job.id} className={`import-status ${job.state === 'FAILED' ? 'is-error' : job.state === 'PUBLISHED' ? 'is-published' : ''}`}><div className="import-status-title"><UiIcon name={job.state === 'PUBLISHED' ? 'check' : job.state === 'FAILED' ? 'shield' : 'studies'} /><strong>{states[job.state]}</strong></div>
       {job.state === 'UPLOADING' && !busy && (job.can_resume ? <>

@@ -3,14 +3,17 @@
 import hashlib
 import re
 import stat
+import tempfile
 import warnings
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 import pydicom
+from pydicom.dataelem import RawDataElement
 from pydicom.pixels import get_decoder
 from pydicom.uid import (
     ComputedRadiographyImageStorage,
@@ -27,7 +30,8 @@ MIB = 1024**2
 UPLOAD_LIMIT = 1024 * MIB
 CHUNK_SIZE = 4 * MIB
 EXPANDED_LIMIT = 1024 * MIB
-INSTANCE_LIMIT = 64 * MIB
+INSTANCE_LIMIT = 512 * MIB
+DECODED_INSTANCE_LIMIT = 512 * MIB
 FILE_LIMIT = 2048
 FRAME_LIMIT = 2048
 PROFILES = {
@@ -63,14 +67,29 @@ def valid_uid(value: str) -> bool:
     return len(value) <= 64 and UID.fullmatch(value) is not None
 
 
+def stream_digest(source: BinaryIO) -> str:
+    source.seek(0)
+    digest = hashlib.sha256()
+    while chunk := source.read(MIB):
+        digest.update(chunk)
+    source.seek(0)
+    return digest.hexdigest()
+
+
 def validate(data: bytes, patient_id: str | None) -> Validated:
-    if len(data) > INSTANCE_LIMIT or len(data) < 132 or data[128:132] != b"DICM":
+    return validate_stream(BytesIO(data), patient_id)
+
+
+def validate_stream(source: BinaryIO, patient_id: str | None) -> Validated:
+    size = source.seek(0, 2)
+    if size > INSTANCE_LIMIT or size < 132:
         raise InvalidDicom("INVALID_DICOM")
+    source.seek(0)
     try:
-        # Invalid values generate exceptions, not warnings containing medical values.
+        # Keep large pixel elements deferred. Never log parser errors or filenames.
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            ds = pydicom.dcmread(BytesIO(data), force=False)
+            ds = pydicom.dcmread(source, force=False, defer_size=MIB)
             uids = [str(ds.StudyInstanceUID), str(ds.SeriesInstanceUID), str(ds.SOPInstanceUID)]
             if not all(valid_uid(uid) for uid in uids):
                 raise InvalidDicom("INVALID_UID")
@@ -113,29 +132,51 @@ def validate(data: bytes, patient_id: str | None) -> Validated:
             rows, cols = int(ds.Rows), int(ds.Columns)
             frame_size = rows * cols * int(ds.BitsAllocated) // 8
             expected = frame_size * frames
-            if not (0 < rows <= 4096 and 0 < cols <= 4096) or frame_size > 24 * MIB or expected > 256 * MIB:
+            if (
+                not (0 < rows <= 4096 and 0 < cols <= 4096)
+                or frame_size > 24 * MIB
+                or expected > DECODED_INSTANCE_LIMIT
+            ):
                 raise InvalidDicom("PIXEL_LIMIT")
+            # Reading ds.PixelData would materialize the complete volume. Check
+            # both the declared length and the actual bytes available after the tag.
+            pixel = ds.get_item(0x7FE00010, keep_deferred=True)
+            if not isinstance(pixel, RawDataElement) or pixel.value_tell > size:
+                raise InvalidDicom("INVALID_PIXELS")
             if syntax == RLELossless:
-                if not ds["PixelData"].is_undefined_length:
+                if pixel.length != 0xFFFFFFFF:
                     raise InvalidDicom("INVALID_PIXELS")
+                source.seek(pixel.value_tell)
                 decoded = 0
-                for pixels, _ in get_decoder(RLELossless).iter_buffer(ds, decoding_plugin="pydicom"):
+                for pixels, _ in get_decoder(RLELossless).iter_buffer(
+                    source,
+                    decoding_plugin="pydicom",
+                    rows=rows,
+                    columns=cols,
+                    number_of_frames=frames,
+                    samples_per_pixel=1,
+                    bits_allocated=ds.BitsAllocated,
+                    bits_stored=ds.BitsStored,
+                    pixel_representation=ds.PixelRepresentation,
+                    photometric_interpretation=ds.PhotometricInterpretation,
+                    pixel_keyword="PixelData",
+                ):
                     decoded += 1
                     if decoded > frames or len(pixels) != frame_size:
                         raise InvalidDicom("INVALID_PIXELS")
                 if decoded != frames:
                     raise InvalidDicom("INVALID_FRAMES")
-            elif ds["PixelData"].is_undefined_length or len(ds.PixelData) != expected + expected % 2:
+            elif pixel.length != expected + expected % 2 or pixel.value_tell + pixel.length > size:
                 raise InvalidDicom("INVALID_PIXELS")
             return Validated(
-                len(data),
+                size,
                 frames,
                 expected,
                 str(ds.Modality),
                 uids[0],
                 uids[1],
                 uids[2],
-                hashlib.sha256(data).hexdigest(),
+                stream_digest(source),
                 external,
                 str(ds.get("PatientName", "")),
                 str(ds.get("PatientBirthDate", "")),
@@ -146,13 +187,14 @@ def validate(data: bytes, patient_id: str | None) -> Validated:
         raise InvalidDicom("INVALID_DICOM") from None
 
 
-def originals(path: Path, kind: str) -> Iterator[bytes]:
+def originals(path: Path, kind: str) -> Iterator[BinaryIO]:
     if path.stat().st_size > UPLOAD_LIMIT:
         raise InvalidDicom("UPLOAD_LIMIT")
     if kind == "dicom":
         if path.stat().st_size > INSTANCE_LIMIT:
             raise InvalidDicom("UPLOAD_LIMIT")
-        yield path.read_bytes()
+        with path.open("rb") as stream:
+            yield stream
         return
     try:
         with zipfile.ZipFile(path) as archive:
@@ -181,12 +223,23 @@ def originals(path: Path, kind: str) -> Iterator[bytes]:
                 total += entry.file_size
                 if total > EXPANDED_LIMIT:
                     raise InvalidDicom("ARCHIVE_LIMIT")
-                with archive.open(entry) as source:
-                    data = source.read(INSTANCE_LIMIT + 1)
-                if len(data) != entry.file_size:
-                    raise InvalidDicom("INVALID_ARCHIVE")
-                yield data
-                del data
+                # Anonymous scratch file, never a path from the archive. Keep
+                # at most one instance open and spill volumes to private storage.
+                scratch = (
+                    tempfile.TemporaryFile(dir=str(path.parent))
+                    if entry.file_size > CHUNK_SIZE
+                    else BytesIO()
+                )
+                with scratch as staged:
+                    with archive.open(entry) as source:
+                        while chunk := source.read(MIB):
+                            if staged.tell() + len(chunk) > entry.file_size:
+                                raise InvalidDicom("INVALID_ARCHIVE")
+                            staged.write(chunk)
+                    if staged.tell() != entry.file_size:
+                        raise InvalidDicom("INVALID_ARCHIVE")
+                    staged.seek(0)
+                    yield staged
     except InvalidDicom:
         raise
     except Exception:
@@ -196,15 +249,14 @@ def originals(path: Path, kind: str) -> Iterator[bytes]:
 def read_upload(path: Path, kind: str, patient_id: str | None) -> list[Validated]:
     result: list[Validated] = []
     decoded = 0
-    for data in originals(path, kind):
-        item = validate(data, patient_id)
+    for source in originals(path, kind):
+        item = validate_stream(source, patient_id)
         if result and result[0].patient_id != item.patient_id:
             raise InvalidDicom("PATIENT_MISMATCH")
         decoded += item.decoded_size
         if decoded > EXPANDED_LIMIT:
             raise InvalidDicom("PIXEL_LIMIT")
         result.append(item)
-        del data
     if len({item.study_uid for item in result}) != 1:
         raise InvalidDicom("MIXED_STUDIES")
     if len({item.sop_uid for item in result}) != len(result):

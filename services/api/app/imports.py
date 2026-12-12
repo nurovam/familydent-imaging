@@ -128,7 +128,12 @@ def admission(
             used += path.stat().st_size
         except FileNotFoundError:
             continue  # worker atomically renamed a reserved temporary file
-    if used + reserve > STORAGE_LIMIT or shutil.disk_usage(root).free < reserve + expanded + 512 * MIB:
+    # The single worker may spool one large entry at a time in the job directory.
+    scratch = max((min(n * 100, INSTANCE_LIMIT) for n, k in sizes if k == "zip"), default=0)
+    if (
+        used + reserve > STORAGE_LIMIT
+        or shutil.disk_usage(root).free < reserve + expanded + scratch + 512 * MIB
+    ):
         raise HTTPException(507, "LOCAL_STORAGE_LIMIT")
     now = request.app.state.now()
     job = DicomImportJob(

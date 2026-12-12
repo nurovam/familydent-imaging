@@ -18,7 +18,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .dicom_validation import CHUNK_SIZE, MIB, InvalidDicom, Validated, originals, read_upload
+from .dicom_validation import CHUNK_SIZE, MIB, InvalidDicom, Validated, originals, read_upload, stream_digest
 from .imaging_storage import checksum, job_path, write_private
 from .models import AuditEvent, DicomImportJob, DicomInstance, Patient, Study
 from .runtime import local_settings
@@ -54,7 +54,8 @@ def check_capacity(client: httpx.Client, items: list[Validated], job_id: UUID, d
     stats = client.get("/statistics")
     stats.raise_for_status()
     used = int(stats.json()["TotalDiskSize"])
-    free = shutil.disk_usage(directory).free
+    # The second pass may hold one uncompressed ZIP entry on disk.
+    free = shutil.disk_usage(directory).free - max(item.size for item in items)
     # Normally a single aggregate check suffices. Near a limit, account for a
     # lost POST response and previous copies only after verifying their hashes.
     needed = total
@@ -140,9 +141,9 @@ def process_job(engine, settings: Settings, job_id: UUID):
             if job.upload_size is not None and source.stat().st_size != job.upload_size:
                 raise InvalidDicom("UPLOAD_CHANGED")
             if job.chunk_hashes:
-                with source.open("rb") as stream:
+                with source.open("rb") as upload_stream:
                     for digest in job.chunk_hashes.split(","):
-                        if hashlib.sha256(stream.read(CHUNK_SIZE)).hexdigest() != digest:
+                        if hashlib.sha256(upload_stream.read(CHUNK_SIZE)).hexdigest() != digest:
                             raise InvalidDicom("UPLOAD_CHANGED")
             items = read_upload(source, job.kind, patient.dicom_patient_id)
             check_patient(db, patient, items)
@@ -161,16 +162,21 @@ def process_job(engine, settings: Settings, job_id: UUID):
             # All files have passed validation before any archive call or instance insert.
             # Crash leftovers stay private; a retry may only reuse byte-identical instances.
             with httpx.Client(
-                base_url=settings.orthanc_url, timeout=15, trust_env=False, follow_redirects=False
+                base_url=settings.orthanc_url,
+                timeout=httpx.Timeout(60, connect=5),
+                trust_env=False,
+                follow_redirects=False,
             ) as client:
                 zip_path = directory / "originals.bin"
                 zip_path.unlink(missing_ok=True)  # Only uncommitted generated output of this queued job
                 check_capacity(client, items, job.id, directory)
-                for item, data in zip(items, originals(source, job.kind), strict=True):
-                    if hashlib.sha256(data).hexdigest() != item.sha256:
+                for item, stream in zip(items, originals(source, job.kind), strict=True):
+                    if stream_digest(stream) != item.sha256:
                         raise InvalidDicom("UPLOAD_CHANGED")
                     response = client.post(
-                        "/instances", content=data, headers={"Content-Type": "application/dicom"}
+                        "/instances",
+                        content=iter(lambda: stream.read(MIB), b""),
+                        headers={"Content-Type": "application/dicom", "Content-Length": str(item.size)},
                     )
                     response.raise_for_status()
                     result = response.json()
@@ -194,8 +200,8 @@ def process_job(engine, settings: Settings, job_id: UUID):
                         if checksum(target) != item.sha256:
                             raise InvalidDicom("ARCHIVE_CONFLICT")
                     else:
-                        write_private(target, data)
-                    del response, data
+                        stream.seek(0)
+                        write_private(target, stream)
             # Deterministic archive, originals unchanged; no licensed Viewer or extra files.
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
                 for instance in created:
