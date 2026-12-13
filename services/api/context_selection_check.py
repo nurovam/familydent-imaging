@@ -59,7 +59,7 @@ with open("/tmp/familydent-context-selection-vite.log", "w") as log:
                             "role": role,
                             "csrf_token": "synthetic-only",
                         }
-                    elif path in ("/api/doctor/studies", "/api/staff/studies"):
+                    elif path in ("/api/doctor/studies", "/api/staff/studies", "/api/staff/studies/search"):
                         data = {"items": STUDIES, "total": 2, "limit": 25, "offset": 0}
                     elif path == "/api/workspace/overview":
                         data = {"latest": STUDIES[0], "events": []}
@@ -109,6 +109,9 @@ with open("/tmp/familydent-context-selection-vite.log", "w") as log:
                 page.get_by_role("button", name="Обновить", exact=True).click()
                 expect(card.get_by_role("heading", name="Тест 01", exact=True)).to_be_visible()
                 expect(card.get_by_text("Последнее поступление", exact=True)).to_be_visible()
+                expect(page.get_by_role("button", name="Сменить пароль")).to_be_visible()
+                if role == "imaging_staff":
+                    expect(page.get_by_label("Поиск исследований")).to_be_visible()
                 context.close()
                 print(
                     f"PASS selected-card {role}: second row, correct action, close retains selection, refresh resets",

@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,8 @@ settings = Settings(
     public_origin="http://127.0.0.1:5174",
     development=True,
     imaging_root=imaging_directory.name,
+    orthanc_url=os.getenv("TEST_ORTHANC_URL", Settings.orthanc_url),
+    viewer_origin=os.getenv("TEST_VIEWER_ORIGIN", Settings.viewer_origin),
 )
 app = create_app(settings)
 server = uvicorn.Server(
@@ -87,6 +90,7 @@ frontend = subprocess.Popen(
     ["npm", "run", "dev", "--", "--port", "5174", "--strictPort"],
     cwd=ROOT / "apps/web",
     env={**os.environ, "API_PROXY_TARGET": "http://127.0.0.1:8101"},
+    start_new_session=True,
     stdout=log,
     stderr=log,
 )
@@ -116,6 +120,8 @@ try:
         browser = p.chromium.launch(**options)
         errors, external = [], []
 
+        totp_keys = {}
+
         def login(name):
             context = browser.new_context(viewport={"width": 1440, "height": 900})
             page = context.new_page()
@@ -125,7 +131,7 @@ try:
                 lambda request: (
                     external.append(request.url)
                     if not request.url.startswith(
-                        ("http://127.0.0.1:5174", "http://127.0.0.1:8091", "blob:", "data:")
+                        ("http://127.0.0.1:5174", settings.viewer_origin, "blob:", "data:")
                     )
                     else None
                 ),
@@ -137,6 +143,7 @@ try:
             key = page.get_by_label("Ключ настройки TOTP")
             expect(key).to_be_visible()
             secret = key.input_value()
+            totp_keys[name] = secret
             if name == "staff":
                 page.set_viewport_size({"width": 390, "height": 844})
             qr = page.get_by_role("img", name="QR-код для настройки TOTP", exact=True)
@@ -270,6 +277,7 @@ try:
                     "DATABASE_URL": os.environ["TEST_DATABASE_URL"],
                     "PUBLIC_ORIGIN": "http://127.0.0.1:5174",
                     "IMAGING_ROOT": imaging_directory.name,
+                    "ORTHANC_URL": settings.orthanc_url,
                 },
                 check=True,
                 timeout=75,
@@ -416,7 +424,7 @@ try:
             "request",
             lambda r: (
                 external.append(r.url)
-                if not r.url.startswith(("http://127.0.0.1:8091", "blob:", "data:"))
+                if not r.url.startswith((settings.viewer_origin, "blob:", "data:"))
                 else None
             ),
         )
@@ -457,7 +465,7 @@ try:
         assert viewer.context.request.get(frame_url).status == 404
         assert (
             viewer.context.request.get(
-                f"http://127.0.0.1:8091/api/doctor/studies/{study_id}/originals",
+                f"{settings.viewer_origin}/api/doctor/studies/{study_id}/originals",
                 headers={"Range": "bytes=0-127"},
             ).status
             == 404
@@ -494,6 +502,22 @@ try:
             blocked_ids = [row.id for row in blocked]
         staff.get_by_role("button", name="Обновить", exact=True).click()
         expect(staff.get_by_role("button", name=f"Открыть {code}", exact=True)).to_have_count(25)
+        register = staff.locator(".study-register")
+        register.get_by_role("button", name="Далее", exact=True).click()
+        expect(register.locator("tbody tr")).to_have_count(1)
+        register.get_by_role("button", name="Назад", exact=True).click()
+        expect(register.locator("tbody tr")).to_have_count(25)
+        register.get_by_role("button", name="Далее", exact=True).click()
+        expect(register.locator("tbody tr")).to_have_count(1)
+        search = staff.get_by_label("Поиск исследований")
+        search.fill("SYNTHETIC BLOCKED")
+        expect(register.locator("tbody tr")).to_have_count(25)
+        expect(register.get_by_role("button", name="Назад", exact=True)).to_have_count(0)
+        search.fill("SYNTHETIC BROWSER STUDY")
+        expect(register.locator("tbody tr")).to_have_count(1)
+        expect(register.locator("tbody")).to_contain_text("SYNTHETIC BROWSER STUDY")
+        search.clear()
+        expect(register.locator("tbody tr")).to_have_count(25)
         recent = staff.get_by_role("article", name="Карточка исследования", exact=True)
         expect(recent.get_by_role("heading", name="SYNTHETIC BROWSER STUDY", exact=True)).to_be_visible()
         recent.get_by_role("button", name="Открыть исследование", exact=True).click()
@@ -508,7 +532,22 @@ try:
             db.execute(delete(Study).where(Study.id.in_(blocked_ids)))
         staff.get_by_role("button", name="Обновить", exact=True).click()
         expect(staff.get_by_role("button", name=f"Открыть {code}", exact=True)).to_have_count(1)
+        with Session(app.state.engine) as db, db.begin():
+            for i in range(25):
+                db.add(
+                    User(
+                        email=f"z{i:02}@example.test",
+                        display_name=f"TEST {i}",
+                        role="doctor",
+                        password_hash="unused",
+                        active=False,
+                    )
+                )
         admin = login("admin")
+        admin.get_by_role("button", name="Далее", exact=True).click()
+        expect(admin.get_by_text("z24@example.test", exact=True)).to_be_visible()
+        admin.get_by_label("Поиск аккаунтов").fill("doctor@")
+        expect(admin.locator("tbody tr")).to_have_count(1)
         expect(admin.get_by_role("heading", name="Команда и доступы", exact=True)).to_be_visible()
         assert admin.context.request.get("http://127.0.0.1:5174/api/doctor/studies").status == 403
         assert admin.get_by_role("dialog").count() == 0
@@ -565,6 +604,54 @@ try:
                     page.keyboard.press("Escape")
                     expect(dialog).to_have_count(0)
                     expect(trigger).to_be_focused()
+        print("Browser checkpoint: recovery and password change", flush=True)
+        admin.set_viewport_size({"width": 360, "height": 800})
+        admin.get_by_role("button", name="Сбросить TOTP").click()
+        dialog = admin.get_by_role("dialog")
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+        admin.screenshot(path="test-results/recovery-confirm.png")
+        dialog.get_by_role("checkbox").check()
+        dialog.get_by_label("Код администратора").fill(
+            pyotp.TOTP(totp_keys["admin"]).at(datetime.now(UTC), 1)
+        )
+        dialog.get_by_role("button", name="Выдать код").click()
+        recovery_code = dialog.get_by_label("Код восстановления").input_value(timeout=5000)
+        dialog.get_by_role("button", name="Готово", exact=True).click()
+        expect(dialog).to_have_count(0)
+        doctor.set_viewport_size({"width": 360, "height": 800})
+        doctor.reload()
+        doctor.get_by_label("Электронная почта").fill("doctor@example.test")
+        doctor.get_by_label("Пароль", exact=True).fill(password)
+        doctor.get_by_role("button", name="Продолжить").click()
+        doctor.get_by_label("Код восстановления").fill(recovery_code)
+        doctor.get_by_role("button", name="Продолжить").click()
+        fresh = doctor.get_by_label("Ключ настройки TOTP").input_value()
+        assert fresh != totp_keys["doctor"]
+        doctor.get_by_label("Код аутентификатора", exact=True).fill(pyotp.TOTP(fresh).now())
+        doctor.get_by_role("button", name="Подтвердить вход").click()
+        doctor.get_by_role("button", name="Сменить пароль").click()
+        form = doctor.get_by_role("dialog")
+        assert form.evaluate("el => el.scrollWidth <= el.clientWidth")
+        doctor.screenshot(path="test-results/password-change.png")
+        new_password = secrets.token_urlsafe(24)
+        form.get_by_label("Текущий пароль").fill(password)
+        form.get_by_label("Новый пароль", exact=True).fill(new_password)
+        form.get_by_label("Повторите пароль").fill(password)
+        form.get_by_role("button", name="Сохранить пароль").click()
+        expect(form.get_by_role("alert")).to_have_text("Пароли не совпадают.")
+        form.get_by_label("Повторите пароль").fill(new_password)
+        form.get_by_role("button", name="Сохранить пароль").click()
+        expect(doctor.get_by_role("heading", name="Вход в портал")).to_be_visible()
+        expect(doctor.get_by_role("status")).to_have_text("Пароль изменён. Войдите с новым паролем.")
+        assert doctor.context.request.get("http://127.0.0.1:5174/api/auth/me").status == 401
+        doctor.get_by_label("Электронная почта").fill("doctor@example.test")
+        doctor.get_by_label("Пароль", exact=True).fill(new_password)
+        doctor.get_by_role("button", name="Продолжить").click()
+        doctor.get_by_label("Код аутентификатора", exact=True).fill(
+            pyotp.TOTP(fresh).at(datetime.now(UTC), 1)
+        )
+        doctor.get_by_role("button", name="Подтвердить вход").click()
+        expect(doctor.get_by_role("heading", name="Мои исследования")).to_be_visible()
         # A failed logout keeps the button usable; successful keyboard activation revokes the session.
         other.set_viewport_size({"width": 375, "height": 844})
         other.route(
@@ -598,11 +685,11 @@ except Exception as error:
         f"Synthetic browser check failed ({type(error).__name__}) at lines {lines}. Page snapshot withheld."
     ) from None
 finally:
-    frontend.terminate()
+    os.killpg(frontend.pid, signal.SIGTERM)
     try:
         frontend.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        frontend.kill()
+        os.killpg(frontend.pid, signal.SIGKILL)
     log.close()
     server.should_exit = True
     thread.join(timeout=10)

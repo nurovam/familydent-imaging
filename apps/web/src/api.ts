@@ -26,6 +26,12 @@ export async function api<T>(path: string, options: { method?: string; body?: un
 
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === 'PASSWORD_INVALID') return 'Проверьте текущий пароль.';
+    if (error.code === 'PASSWORD_UNCHANGED') return 'Укажите новый пароль, отличный от текущего.';
+    if (error.code === 'FRESH_TOTP_REQUIRED') return 'Дождитесь нового кода в приложении администратора и введите его.';
+    if (error.code === 'RECOVERY_INVALID') return 'Проверьте код восстановления. Если он истёк, обратитесь к администратору.';
+    if (error.code === 'CHALLENGE_INVALID') return 'Начните вход заново. Если код восстановления уже использован, запросите новый у администратора.';
+    if (error.code === 'ACCOUNT_UNAVAILABLE') return 'Сброс недоступен. Проверьте состояние аккаунта.';
     if (error.code === 'PATIENT_REVIEW_REQUIRED') return 'Откройте импорт заново и подтвердите ручную сверку.';
     if (error.code === 'PATIENT_MISMATCH') return 'PatientID конфликтует с анкетой. Публикация заблокирована.';
     if (error.code === 'REFERRAL_CHANGED') return 'Врач в анкете изменился. Откройте анкету заново.';

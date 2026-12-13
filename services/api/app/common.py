@@ -5,10 +5,11 @@ from typing import NoReturn
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from .models import AuditEvent, AuthSession, AuthThrottle, User
+from .models import AuditEvent, AuthChallenge, AuthSession, AuthThrottle, User
 from .security import digest
 
 
@@ -122,3 +123,27 @@ def lock_account(db: Session, user_id: UUID) -> User | None:
     # PostgreSQL NO KEY UPDATE keeps account/TOTP changes serialized without
     # blocking audit's KEY SHARE references to the unchanged account primary key.
     return db.get(User, user_id, with_for_update={"key_share": True}, populate_existing=True)
+
+
+def account_mutation(request: Request, db: Session = Depends(database, scope="function")) -> Context:
+    # Credential mutations revoke sessions. Lock the actor before the session,
+    # including when two devices change the password concurrently.
+    hashed = digest(request.cookies.get("fd_session", ""), request.app.state.settings, "session")
+    actor = db.scalar(select(AuthSession.user_id).where(AuthSession.token_hash == hashed))
+    if actor:
+        lock_account(db, actor)
+    return mutation(request, authenticated(request, db))
+
+
+def revoke_logins(db: Session, request: Request, user_id: UUID):
+    now = request.app.state.now()
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    db.execute(
+        update(AuthChallenge)
+        .where(AuthChallenge.user_id == user_id, AuthChallenge.consumed_at.is_(None))
+        .values(consumed_at=now, pending_secret=None)
+    )

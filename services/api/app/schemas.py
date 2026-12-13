@@ -14,6 +14,27 @@ class PatientSearch(Input):
     q: str = Field(max_length=160)
 
 
+class DirectorySearch(Input):
+    q: str = Field(max_length=254)
+
+
+class ManagedAccount(BaseModel):
+    id: UUID
+    email: str
+    display_name: str
+    role: Literal["doctor", "imaging_staff", "platform_admin"]
+    active: bool
+    enrolled: bool
+    recovering: bool
+
+
+class AccountPage(BaseModel):
+    items: list[ManagedAccount]
+    total: int
+    limit: int
+    offset: int
+
+
 class PatientContacts(Input):
     phone: str | None = Field(max_length=32)
     referring_doctor_id: UUID | None
