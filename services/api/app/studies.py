@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from .common import Context, audit, authenticated, database, mutation, require_role
 from .models import Assignment, Clinic, Membership, Patient, Study, User
+from .notifications import enqueue
 from .policy import authorize_study, doctor_scope
 from .schemas import (
     AssignmentInput,
@@ -302,6 +303,7 @@ def assign_doctor(db: Session, request: Request, ctx: Context, study: Study, dat
         clinic=data.clinic_id,
         assignment=assignment.id,
     )
+    enqueue(db, request.app.state.settings, study, request.app.state.now(), assignment)
     return {"id": str(assignment.id)}
 
 

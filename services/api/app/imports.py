@@ -19,6 +19,7 @@ from .common import Context, audit, authenticated, database, mutation, require_r
 from .dicom_validation import CHUNK_SIZE, EXPANDED_LIMIT, INSTANCE_LIMIT, MIB, UPLOAD_LIMIT
 from .imaging_storage import job_path, storage, write_private
 from .models import DicomImportJob, DicomInstance, Patient, Study
+from .notifications import enqueue
 
 router = APIRouter(tags=["imaging imports"])
 
@@ -412,5 +413,6 @@ def publish(
         patient.dicom_patient_id = job.dicom_patient_id
         audit(db, request, "patient.dicom_linked", actor=ctx.user.id, patient=patient.id, study=study.id)
     job.state, study.state = "PUBLISHED", "READY"
+    enqueue(db, request.app.state.settings, study, request.app.state.now())
     audit(db, request, "import.published", actor=ctx.user.id, study=study.id)
     return {"state": study.state}

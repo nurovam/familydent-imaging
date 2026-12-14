@@ -41,3 +41,7 @@ infra/local/imaging-data/
 
 # Editor swap files may contain local credentials
 *.swp
+
+# Private deployment settings and mounted secrets
+/infra/production/mail.toml
+/infra/production/secrets/

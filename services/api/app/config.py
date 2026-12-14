@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from cryptography.fernet import Fernet
 from sqlalchemy.engine import make_url
 
+from .mail_settings import automatic_enabled
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -13,6 +15,7 @@ class Settings:
     auth_key: str = field(repr=False)
     public_origin: str
     development: bool = False
+    doctor_smtp: bool = False
     imaging_root: str = ""
     orthanc_url: str = "http://127.0.0.1:8044"
     viewer_origin: str = "http://127.0.0.1:8091"
@@ -55,6 +58,7 @@ class Settings:
             auth_key=os.environ["AUTH_KEY"],
             public_origin=os.environ["PUBLIC_ORIGIN"],
             development=os.getenv("DEVELOPMENT") == "true",
+            doctor_smtp=automatic_enabled(os.environ),
             imaging_root=os.getenv("IMAGING_ROOT", ""),
             orthanc_url=os.getenv("ORTHANC_URL", "http://127.0.0.1:8044"),
             viewer_origin=os.getenv("VIEWER_ORIGIN", "http://127.0.0.1:8091"),

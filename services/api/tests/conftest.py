@@ -155,3 +155,37 @@ def imaging(env, tmp_path):
             archive.writestr(f"slice-{n}.dcm", item)
     env.update(sid=sid, aid=aid, uid=uid, data=data, archive=output.getvalue())
     return env
+
+
+@pytest.fixture
+def smtp_cert(tmp_path):
+    import ssl
+    import subprocess
+
+    key, crt = tmp_path / "key.pem", tmp_path / "cert.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(crt),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(crt, key)
+    return tls, str(crt)

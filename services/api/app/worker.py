@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 import re
 import resource
 import shutil
@@ -21,6 +22,7 @@ from .config import Settings
 from .dicom_validation import CHUNK_SIZE, MIB, InvalidDicom, Validated, originals, read_upload, stream_digest
 from .imaging_storage import checksum, job_path, write_private
 from .models import AuditEvent, DicomImportJob, DicomInstance, Patient, Study
+from .notifications import dispatch_one
 from .runtime import local_settings
 
 ARCHIVE_LIMIT = 16 * 1024 * MIB
@@ -315,6 +317,11 @@ def main():
                     try:
                         result = subprocess.run(
                             [sys.executable, "-m", "app.worker", "--job", str(job_id)],
+                            env={
+                                key: value
+                                for key, value in os.environ.items()
+                                if not key.startswith("FD_SMTP_")
+                            },
                             timeout=600,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
@@ -328,6 +335,7 @@ def main():
                             job = db.get(DicomImportJob, job_id, with_for_update=True)
                             if job and job.state == "QUEUED":
                                 retry_or_fail(db, job, "WORKER_LIMIT")
+                dispatch_one(engine, settings, datetime.now(UTC), os.environ)
                 if args.once:
                     break
                 time.sleep(1)

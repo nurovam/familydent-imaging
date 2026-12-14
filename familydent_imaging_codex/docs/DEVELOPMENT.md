@@ -14,6 +14,8 @@ Unit проверяют policy, состояния, сроки. Integration ис
 GitHub-hosted runners — только synthetic fixtures. Нет production secrets, clinical network или runner в медицинской сети. Lockfiles, pinned actions SHA/images, read-only token; новые push отменяют старый CI PR. Flaky test исправляется, не маскируется retries. Отчёты/скриншоты synthetic хранятся 7 дней. Настройки защиты main требуют ci-required и актуальную ветку; запрет force/delete. Для solo-владельца явная команда на merge не заменяется недоступным self-approval GitHub.
 
 ## Выпуск
+
+- [ ] Перед первым рабочим релизом напомнить владельцу заменить и согласовать тему и текст уведомления врачу. Проверить `preview`, тест содержимого письма и [конфигурацию почты](DOCTOR_NOTIFICATIONS.md#конфигурация-перед-выпуском).
 Пока приложения/Dockerfile нет, публикация образов выключена. После их появления successful main CI собирает private GHCR образы с SHA и digest, отдельный publish job получает только contents:read/packages:write. PR не публикует. Выпуск по завершённому сценарию, manual synthetic staging на isolated Compose, в production те же digest без rebuild. Тег фиксирует образы, commit и release notes. Обновление внутри собственной сети запускает оператор после отдельного разрешения владельца; GitHub не получает доступ к клинике.
 
 Перед выпуском: успешный CI, проверка стенда, план отката, проверенный backup и явное разрешение. Деплои последовательны и не отменяются новым commit. Миграции обратно совместимы; приложение откатывается на прошлые образы, автоматический downgrade DB запрещён. Проверить smoke scenario и записать версию/исполнителя/время/результат. Мониторинг не содержит medical labels/payload. Проверка восстановления обязательна перед рабочим запуском.
