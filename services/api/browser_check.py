@@ -158,36 +158,78 @@ try:
 
         print("Browser checkpoint: MFA staff", flush=True)
         staff = login("staff")
-        patient_form = staff.locator("section").filter(
-            has=staff.get_by_role("heading", name="Зарегистрировать пациента", exact=True)
-        )
-        expect(staff.get_by_role("heading", name="Зарегистрировать пациента", exact=True)).to_have_count(0)
-        expect(staff.get_by_role("heading", name="Зарегистрировать исследование", exact=True)).to_have_count(
-            0
-        )
+        Path("test-results").mkdir(exist_ok=True)
         new_patient = staff.get_by_role("button", name="Новый пациент", exact=True)
         new_patient.click()
-        expect(staff.get_by_role("dialog", name="Зарегистрировать пациента", exact=True)).to_be_visible()
-        patient_form.get_by_label("Внутренний ID пациента").fill("SYN-BROWSER-001")
-        patient_form.get_by_label("ФИО пациента").fill("SYNTHETIC BROWSER PATIENT")
-        patient_form.get_by_role("button", name="Сохранить", exact=True).click()
-        expect(patient_form.get_by_role("status")).to_have_text("Сохранено")
-        staff.get_by_role("button", name="Закрыть форму", exact=True).click()
-        expect(new_patient).to_be_focused()
-        staff.get_by_role("button", name="Новое исследование", exact=True).click()
-        study_form = staff.locator("section").filter(
-            has=staff.get_by_role("heading", name="Зарегистрировать исследование", exact=True)
-        )
-        expect(
-            study_form.get_by_text(
-                "Пациент исследования: SYN-BROWSER-001 · SYNTHETIC BROWSER PATIENT", exact=True
-            )
-        ).to_be_visible()
+        patient_form = staff.get_by_role("dialog", name="Зарегистрировать пациента", exact=True)
+        expect(patient_form.get_by_label("Внутренний ID пациента")).to_have_count(0)
+        patient_form.get_by_label("ФИО пациента").fill("Тестовый Пациент")
+        birth = patient_form.get_by_label("Дата рождения")
+        birth.fill("29.02.2001")
+        birth.press("Tab")
+        assert not birth.evaluate("el => el.checkValidity()")
+        birth.fill("29.02.2000")
+        assert birth.evaluate("el => el.checkValidity()")
+        birth.fill("")
+        birth.press_sequentially("15032000")
+        birth.press("Tab")
+        assert birth.input_value() == "15.03.2000", "Day, month and year must accept continuous typing"
+        phone = patient_form.get_by_label("Телефон")
+        phone.fill("+992 (00) 000-00-00")
+        doctor_option = "SYNTHETIC doctor · SYNTHETIC BROWSER CLINIC"
+        patient_form.get_by_label("Направивший врач").select_option(label=doctor_option)
+        for width in (320, 768, 1440):
+            staff.set_viewport_size({"width": width, "height": 900})
+            assert patient_form.evaluate("el => el.scrollWidth <= el.clientWidth")
+            staff.screenshot(path=f"test-results/contacts-{width}.png")
+        with staff.expect_response(
+            lambda r: r.url.endswith("/staff/patients") and r.request.method == "POST"
+        ) as saved:
+            patient_form.get_by_role("button", name="Сохранить", exact=True).click()
+        assert saved.value.json()["birth_date"] == "2000-03-15"
+        code = saved.value.json()["local_identifier"]
+        assert code.startswith("FD-")
+        profile = staff.get_by_role("dialog", name="Анкета пациента", exact=True)
+        expect(profile.get_by_text("Тестовый Пациент", exact=True)).to_be_visible()
+        expect(profile.get_by_text("+992000000000", exact=True)).to_be_visible()
+        expect(profile.get_by_text(doctor_option, exact=True)).to_be_visible()
+        profile.get_by_role("button", name="Изменить контакты и врача").click()
+        edit = staff.get_by_role("dialog", name="Контакты и врач")
+        edit.get_by_label("Телефон").fill("000 00 00 01")
+        edit.get_by_role("button", name="Сохранить", exact=True).click()
+        expect(profile.get_by_text("000000001", exact=True)).to_be_visible()
+        profile.get_by_role("button", name="Добавить исследование", exact=True).click()
+        study_form = staff.get_by_role("dialog", name="Зарегистрировать исследование", exact=True)
+        expect(study_form.get_by_text("Тестовый Пациент", exact=True)).to_be_visible()
+        expect(study_form.get_by_label("Внутренний ID для выбора записи")).to_have_count(0)
+        expect(study_form.get_by_role("checkbox", name="Назначить")).not_to_be_checked()
         study_form.get_by_label("Исследование", exact=True).fill("SYNTHETIC BROWSER STUDY")
         study_form.get_by_role("button", name="Сохранить", exact=True).click()
-        expect(study_form.get_by_role("status")).to_have_text("Сохранено")
-        staff.get_by_role("button", name="Закрыть форму", exact=True).click()
-        staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        expect(profile.get_by_text("SYNTHETIC BROWSER STUDY", exact=True)).to_be_visible()
+        staff.keyboard.press("Escape")
+        # A late response from a closed form cannot replace a different selected profile.
+        pending = []
+        staff.route("**/api/staff/patients", lambda route: pending.append(route), times=1)
+        new_patient.click()
+        patient_form.get_by_label("ФИО пациента").fill("SYNTHETIC DELAYED")
+        patient_form.get_by_label("Дата рождения").fill("15.03.2000")
+        with staff.expect_request("**/api/staff/patients"):
+            patient_form.get_by_role("button", name="Сохранить", exact=True).click()
+        staff.keyboard.press("Escape")
+        staff.get_by_role("button", name="Пациенты", exact=True).click()
+        staff.get_by_label("Поиск по ФИО или номеру анкеты").fill("Пациент")
+        staff.get_by_role("button", name="Тестовый Пациент", exact=False).click()
+        expect(profile.get_by_text("SYNTHETIC BROWSER STUDY", exact=True)).to_be_visible()
+        expect(profile.get_by_text("000000001", exact=True)).to_be_visible()
+        with staff.expect_response("**/api/staff/patients") as late:
+            pending[0].continue_()
+        late.value.finished()
+        expect(profile.get_by_text("Тестовый Пациент", exact=True)).to_be_visible()
+        for width in (320, 768, 1440):
+            staff.set_viewport_size({"width": width, "height": 900})
+            assert profile.evaluate("el => el.scrollWidth <= el.clientWidth")
+            staff.screenshot(path=f"test-results/patient-{width}.png")
+        profile.get_by_role("button", name="SYNTHETIC BROWSER STUDY", exact=False).click()
         assignment_form = staff.locator("section").filter(
             has=staff.get_by_role("heading", name="Назначить врачу", exact=True)
         )
@@ -196,11 +238,11 @@ try:
         staff.screenshot(
             path="test-results/staff-before-assignment.png", full_page=True, mask=[staff.locator("input")]
         )
-        assignment_form.get_by_role("combobox").select_option(label="SYNTHETIC doctor")
+        assignment_form.get_by_role("combobox").select_option(label=doctor_option)
         assignment_form.get_by_role("button", name="Сохранить", exact=True).click()
         expect(assignment_form.get_by_role("button", name="Отозвать", exact=True)).to_be_visible()
         staff.get_by_role("button", name="Закрыть форму", exact=True).click()
-        staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        staff.get_by_role("button", name=f"Открыть {code}", exact=True).click()
         staff.get_by_role("button", name="Импорт DICOM", exact=True).click()
         print("Browser checkpoint: upload dialog", flush=True)
         for width in (320, 375, 414, 768, 1440):
@@ -246,7 +288,7 @@ try:
             staff.get_by_text("Передача прервана. Выберите тот же файл и продолжите загрузку.", exact=True)
         ).to_be_visible()
         staff.get_by_role("button", name="Закрыть форму", exact=True).click()
-        staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        staff.get_by_role("button", name=f"Открыть {code}", exact=True).click()
         staff.get_by_role("button", name="Импорт DICOM", exact=True).click()
         expect(staff.get_by_text("Загрузка не завершена", exact=True)).to_be_visible()
         for width in (320, 768, 1440):
@@ -274,7 +316,7 @@ try:
         expect(staff.get_by_text("Ожидает подтверждения", exact=True)).to_be_visible(timeout=10000)
         print("Browser checkpoint: worker reviewed", flush=True)
         doctor = login("doctor")
-        expect(doctor.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True)).to_be_visible()
+        expect(doctor.get_by_role("button", name=f"Открыть {code}", exact=True)).to_be_visible()
         expect(doctor.get_by_role("article", name="Карточка исследования", exact=True)).to_be_visible()
         expect(doctor.get_by_role("region", name="Последние события", exact=True)).to_be_visible()
         doctor.get_by_role("article", name="Карточка исследования", exact=True).get_by_role(
@@ -287,12 +329,15 @@ try:
             assert doctor.evaluate("document.documentElement.scrollWidth <= innerWidth")
             doctor.screenshot(path=f"test-results/context-rail-{width}.png", full_page=True)
         doctor.set_viewport_size({"width": 1440, "height": 900})
-        doctor.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        doctor.get_by_role("button", name=f"Открыть {code}", exact=True).click()
         expect(doctor.get_by_text("Снимки ещё не подтверждены сотрудником.", exact=False)).to_be_visible()
         assert (
             doctor.context.request.get(f"http://127.0.0.1:5174/api/doctor/studies/{study_id}/imaging").status
             == 404
         )
+        expect(staff.get_by_text("PatientID в DICOM: SYN-BROWSER-001", exact=True)).to_be_visible()
+        expect(staff.get_by_text("Тестовый Пациент · 15.03.2000", exact=True)).to_be_visible()
+        expect(staff.get_by_role("button", name="Отклонить импорт")).to_be_visible()
         staff.get_by_role("checkbox").check()
         staff.get_by_role("button", name="Подтвердить исследование", exact=True).click()
         expect(staff.get_by_text("Доступно врачу", exact=True)).to_be_visible()
@@ -303,7 +348,7 @@ try:
         staff.set_viewport_size({"width": 1440, "height": 900})
         staff.get_by_role("button", name="Закрыть форму", exact=True).click()
         doctor.get_by_role("button", name="Обновить", exact=True).click()
-        doctor.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        doctor.get_by_role("button", name=f"Открыть {code}", exact=True).click()
         expect(doctor.get_by_role("link", name="Открыть просмотр", exact=True)).to_be_visible()
         with doctor.expect_download() as received:
             doctor.get_by_role("link", name="Скачать DICOM", exact=True).click()
@@ -356,7 +401,7 @@ try:
         other = login("other")
         expect(other.get_by_text("Назначенные исследования не найдены", exact=True)).to_be_visible()
         # Neither another browser nor membership in the same clinic grants study access.
-        staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True).click()
+        staff.get_by_role("button", name=f"Открыть {code}", exact=True).click()
         assignment_form.get_by_role("button", name="Отозвать", exact=True).click()
         expect(assignment_form.get_by_text("SYNTHETIC doctor · Отозвано", exact=True)).to_be_visible()
         staff.get_by_role("button", name="Закрыть форму", exact=True).click()
@@ -399,12 +444,12 @@ try:
             db.flush()
             blocked_ids = [row.id for row in blocked]
         staff.get_by_role("button", name="Обновить", exact=True).click()
-        expect(staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True)).to_have_count(25)
+        expect(staff.get_by_role("button", name=f"Открыть {code}", exact=True)).to_have_count(25)
         recent = staff.get_by_role("article", name="Карточка исследования", exact=True)
         expect(recent.get_by_role("heading", name="SYNTHETIC BROWSER STUDY", exact=True)).to_be_visible()
         recent.get_by_role("button", name="Открыть исследование", exact=True).click()
         expect(
-            staff.get_by_role("dialog").get_by_text("SYNTHETIC BROWSER STUDY · SYN-BROWSER-001", exact=True)
+            staff.get_by_role("dialog").get_by_text(f"SYNTHETIC BROWSER STUDY · {code}", exact=True)
         ).to_be_visible()
         staff.get_by_role("button", name="Импорт DICOM", exact=True).click()
         expect(staff.get_by_role("dialog", name="Импорт DICOM", exact=True)).to_be_visible()
@@ -413,7 +458,7 @@ try:
         with Session(app.state.engine) as db, db.begin():
             db.execute(delete(Study).where(Study.id.in_(blocked_ids)))
         staff.get_by_role("button", name="Обновить", exact=True).click()
-        expect(staff.get_by_role("button", name="Открыть SYN-BROWSER-001", exact=True)).to_have_count(1)
+        expect(staff.get_by_role("button", name=f"Открыть {code}", exact=True)).to_have_count(1)
         admin = login("admin")
         expect(admin.get_by_role("heading", name="Команда и доступы", exact=True)).to_be_visible()
         assert admin.context.request.get("http://127.0.0.1:5174/api/doctor/studies").status == 403

@@ -1,7 +1,18 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -42,6 +53,20 @@ class Membership(Base):
 
 class Patient(Entity, Base):
     __tablename__ = "patients"
+    __table_args__ = (
+        UniqueConstraint("dicom_patient_id", name="uq_patient_dicom_id"),
+        ForeignKeyConstraint(
+            ["referring_doctor_id", "referring_clinic_id"],
+            ["memberships.user_id", "memberships.clinic_id"],
+            match="FULL",
+            name="fk_patient_referral",
+        ),
+    )
+    phone: Mapped[str | None] = mapped_column(String(16))
+    referring_doctor_id: Mapped[UUID | None]
+    referring_clinic_id: Mapped[UUID | None]
+    birth_date: Mapped[date | None] = mapped_column(Date)
+    dicom_patient_id: Mapped[str | None] = mapped_column(String(80))
     local_identifier: Mapped[str] = mapped_column(String(80), unique=True)
     display_name: Mapped[str] = mapped_column(String(160))
 
@@ -81,6 +106,7 @@ class DicomImportJob(Entity, Base):
     kind: Mapped[str] = mapped_column(String(8))
     error_code: Mapped[str | None] = mapped_column(String(40))
     study_uid: Mapped[str | None] = mapped_column(String(64))
+    dicom_patient_id: Mapped[str | None] = mapped_column(String(80))
     zip_sha256: Mapped[str | None] = mapped_column(String(64))
     upload_size: Mapped[int | None] = mapped_column(Integer)
     chunk_hashes: Mapped[str | None] = mapped_column(Text)

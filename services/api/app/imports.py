@@ -11,14 +11,14 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from .common import Context, audit, authenticated, database, mutation, require_role, throttle
 from .dicom_validation import CHUNK_SIZE, EXPANDED_LIMIT, INSTANCE_LIMIT, MIB, UPLOAD_LIMIT
 from .imaging_storage import job_path, storage, write_private
-from .models import DicomImportJob, DicomInstance, Study
+from .models import DicomImportJob, DicomInstance, Patient, Study
 
 router = APIRouter(tags=["imaging imports"])
 
@@ -30,6 +30,10 @@ def job_summary(db: Session, job: DicomImportJob, actor: UUID):
         "state": job.state,
         "error_code": job.error_code,
         "study_uid": job.study_uid,
+        "birth_date": db.scalar(select(Patient.birth_date).join(Study).where(Study.id == job.study_id))
+        if job.state == "REVIEW"
+        else None,
+        "dicom_patient_id": job.dicom_patient_id if job.state == "REVIEW" else None,
         "can_resume": job.state == "UPLOADING" and job.created_by == actor,
         "next_chunk": job.next_chunk,
         "frames": db.scalar(select(func.sum(DicomInstance.frames)).where(DicomInstance.job_id == job.id))
@@ -314,6 +318,37 @@ def jobs(
     ]
 
 
+@router.post("/api/staff/studies/{study_id}/imports/{job_id}/reject")
+def reject_review(
+    study_id: UUID,
+    job_id: UUID,
+    request: Request,
+    ctx: Context = Depends(mutation),
+    db: Session = Depends(database, scope="function"),
+):
+    require_role(ctx, "imaging_staff")
+    job = db.get(DicomImportJob, job_id, with_for_update=True)
+    if not job or job.study_id != study_id:
+        raise HTTPException(404, "IMPORT_UNAVAILABLE")
+    study = db.get(Study, study_id, with_for_update=True)
+    if (
+        job.state != "REVIEW"
+        or not study
+        or study.state != "REGISTERED"
+        or not job.study_uid
+        or study.dicom_uid != job.study_uid
+    ):
+        raise HTTPException(409, "IMPORT_NOT_REVIEWABLE")
+    # Release unpublished UID reservations atomically. Private bytes retain
+    # their existing retention policy and must pass checksum checks on reuse.
+    db.execute(delete(DicomInstance).where(DicomInstance.job_id == job.id))
+    study.dicom_uid = None
+    job.study_uid = job.dicom_patient_id = None
+    job.state, job.error_code = "FAILED", "REVIEW_REJECTED"
+    audit(db, request, "import.rejected", actor=ctx.user.id, study=study_id)
+    return {"state": job.state}
+
+
 class ConfirmImport(BaseModel):
     confirmed: bool = Field(strict=True)
 
@@ -342,6 +377,18 @@ def publish(
         or not job.zip_sha256
     ):
         raise HTTPException(409, "IMPORT_NOT_REVIEWABLE")
+    patient = db.get(Patient, study.patient_id, with_for_update={"key_share": True})
+    if (
+        not patient
+        or not job.dicom_patient_id
+        or patient.dicom_patient_id not in {None, job.dicom_patient_id}
+    ):
+        raise HTTPException(409, "PATIENT_MISMATCH")
+    if patient.dicom_patient_id is None:
+        if db.scalar(select(Patient.id).where(Patient.dicom_patient_id == job.dicom_patient_id)):
+            raise HTTPException(409, "PATIENT_MISMATCH")
+        patient.dicom_patient_id = job.dicom_patient_id
+        audit(db, request, "patient.dicom_linked", actor=ctx.user.id, patient=patient.id, study=study.id)
     job.state, study.state = "PUBLISHED", "READY"
     audit(db, request, "import.published", actor=ctx.user.id, study=study.id)
     return {"state": study.state}

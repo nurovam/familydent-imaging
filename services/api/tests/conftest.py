@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from alembic import command
 from app.config import Settings
 from app.main import create_app
-from app.models import Base, Clinic, Membership, User
+from app.models import Base, Clinic, Membership, Patient, User
 from app.security import hash_password
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -129,9 +129,17 @@ def imaging(env, tmp_path):
     env["app"].state.settings = replace(env["app"].state.settings, imaging_root=str(tmp_path))
     login(env, "staff")
     c = env["client"]
-    patient = c.post(
-        "/api/staff/patients", json={"local_identifier": "SYN-IMPORT-001", "display_name": "SYNTHETIC IMPORT"}
-    ).json()["id"]
+    # Migrated profiles predate birth dates and keep their original DICOM ID.
+    patient = str(uuid4())
+    with Session(env["engine"]) as db, db.begin():
+        db.add(
+            Patient(
+                id=uuid.UUID(patient),
+                local_identifier="SYN-IMPORT-001",
+                dicom_patient_id="SYN-IMPORT-001",
+                display_name="SYNTHETIC IMPORT",
+            )
+        )
     sid = c.post(
         "/api/staff/studies", json={"patient_id": patient, "title": "SYNTHETIC CT", "modality": "CBCT"}
     ).json()["id"]

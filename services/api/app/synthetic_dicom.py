@@ -30,9 +30,10 @@ def fixture(number=1, patient_id="SYN-DEMO-001", study_uid=STUDY_UID):
     ds.StudyInstanceUID = study
     ds.SeriesInstanceUID = study + ".1"
     ds.FrameOfReferenceUID = study + ".9"
-    ds.PatientName = "SYNTHETIC^GEOMETRY"
+    ds.SpecificCharacterSet = "ISO_IR 192"
+    ds.PatientName = "Тестовый^Пациент"
     ds.PatientID = patient_id
-    ds.PatientBirthDate = ""
+    ds.PatientBirthDate = "20000315"
     ds.PatientSex = "O"
     ds.StudyDate = "20261112"
     ds.StudyTime = "120000"
@@ -77,7 +78,7 @@ if __name__ == "__main__":
     from uuid import uuid4
 
     parser = argparse.ArgumentParser(description="Generate only geometric synthetic DICOM; no clinical input")
-    parser.add_argument("--patient-id", default="SYN-DEMO-001")
+    parser.add_argument("--patient-id", default="SYN-PROFILE-001")
     args = parser.parse_args()
     if not args.patient_id.startswith("SYN-"):
         raise SystemExit("Synthetic IDs must begin SYN-")

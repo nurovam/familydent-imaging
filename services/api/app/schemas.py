@@ -1,3 +1,5 @@
+import re
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -8,20 +10,64 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class PatientInput(Input):
-    local_identifier: str = Field(min_length=1, max_length=80)
+class PatientSearch(Input):
+    q: str = Field(max_length=160)
+
+
+class PatientContacts(Input):
+    phone: str | None = Field(max_length=32)
+    referring_doctor_id: UUID | None
+    referring_clinic_id: UUID | None
+
+    @field_validator("phone")
+    @classmethod
+    def normalize_phone(cls, value: str | None):
+        if not value:
+            return None
+        number = re.sub(r"[() -]", "", value)
+        if not re.fullmatch(r"\+?[0-9]{7,15}", number):
+            raise ValueError("Invalid contact phone")
+        return number
+
+
+class PatientInput(PatientContacts):
+    phone: str | None = Field(default=None, max_length=32)
+    referring_doctor_id: UUID | None = None
+    referring_clinic_id: UUID | None = None
+    birth_date: date
     display_name: str = Field(min_length=1, max_length=160)
+
+
+class PatientSummary(BaseModel):
+    id: UUID
+    display_name: str
+    local_identifier: str
+    birth_date: date | None
+
+
+class PatientDetails(PatientSummary):
+    phone: str | None
+    referring_doctor_id: UUID | None
+    referring_clinic_id: UUID | None
+
+
+class PatientPage(BaseModel):
+    items: list[PatientSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class AssignmentInput(Input):
+    doctor_id: UUID
+    clinic_id: UUID
 
 
 class StudyInput(Input):
     patient_id: UUID
     title: str = Field(min_length=1, max_length=200)
     modality: Literal["CBCT", "OPG", "IO", "CT", "DX", "CR"]
-
-
-class AssignmentInput(Input):
-    doctor_id: UUID
-    clinic_id: UUID
+    assign_referral: AssignmentInput | None = None
 
 
 class ClinicInput(Input):

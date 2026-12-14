@@ -60,6 +60,7 @@ def seed_demo_studies(db: Session, now: datetime) -> dict[str, int]:
             patient = Patient(
                 id=demo_id("patient", n),
                 local_identifier=identifier,
+                dicom_patient_id=identifier,
                 display_name=f"Тестовый пациент {n:02d} (синтетика)",
             )
             db.add(patient)

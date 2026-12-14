@@ -2,7 +2,7 @@ export type Account = { id: string; display_name: string; role: 'doctor' | 'imag
 export type ServerStudy = { id: string; patient_id: string; local_identifier: string; display_name: string; title: string; modality: string; state: string; created_at: string };
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number };
 export type Clinic = { id: string; name: string };
-export type Doctor = { id: string; display_name: string; clinic_id: string };
+export type Doctor = { id: string; display_name: string; clinic_id: string; clinic_name: string };
 
 export class ApiError extends Error {
   status: number;
@@ -26,6 +26,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
 
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === 'REFERRAL_CHANGED') return 'Врач в анкете изменился. Откройте анкету заново.';
+    if (error.code === 'REFERRAL_UNAVAILABLE' || error.code === 'ASSIGNMENT_UNAVAILABLE') return 'Назначение недоступно. Проверьте врача и клинику.';
     if (error.status === 429) return 'Слишком много попыток. Повторите через 15 минут.';
     if (error.status === 401) return 'Проверьте данные или повторите вход. Код мог истечь или уже использоваться.';
     if (error.status === 403) return 'Действие недоступно. Обновите страницу и проверьте права доступа.';

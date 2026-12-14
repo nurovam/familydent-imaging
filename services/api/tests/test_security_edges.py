@@ -119,9 +119,9 @@ def test_patient_lookup_is_audited(env):
     c = env["client"]
     login(env, "staff")
     created = c.post(
-        "/api/staff/patients", json={"local_identifier": "SYN-LOOKUP", "display_name": "SYNTHETIC LOOKUP"}
+        "/api/staff/patients", json={"birth_date": "2000-03-15", "display_name": "SYNTHETIC LOOKUP"}
     )
-    response = c.get("/api/staff/patients?local_identifier=SYN-LOOKUP")
+    response = c.get("/api/staff/patients", params={"local_identifier": created.json()["local_identifier"]})
     assert response.status_code == 200
     assert len(response.json()) == 1
     with Session(env["engine"]) as db:

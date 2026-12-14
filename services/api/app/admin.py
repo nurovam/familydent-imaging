@@ -71,7 +71,8 @@ def doctors(
 ):
     require_role(ctx, "platform_admin", "imaging_staff")
     rows = db.execute(
-        select(User, Membership)
+        select(User, Membership, Clinic.name)
+        .select_from(User)
         .join(Membership)
         .join(Clinic)
         .where(
@@ -81,7 +82,10 @@ def doctors(
         .limit(limit)
         .offset(offset)
     ).all()
-    return [{"id": str(u.id), "display_name": u.display_name, "clinic_id": str(m.clinic_id)} for u, m in rows]
+    return [
+        {"id": str(u.id), "display_name": u.display_name, "clinic_id": str(m.clinic_id), "clinic_name": name}
+        for u, m, name in rows
+    ]
 
 
 @router.post("/api/admin/users/{user_id}/disable", status_code=204)

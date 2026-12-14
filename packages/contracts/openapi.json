@@ -165,32 +165,283 @@
         "title": "PasswordInput",
         "type": "object"
       },
+      "PatientContacts": {
+        "additionalProperties": false,
+        "properties": {
+          "phone": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "referring_clinic_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referring Clinic Id"
+          },
+          "referring_doctor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referring Doctor Id"
+          }
+        },
+        "required": [
+          "phone",
+          "referring_doctor_id",
+          "referring_clinic_id"
+        ],
+        "title": "PatientContacts",
+        "type": "object"
+      },
+      "PatientDetails": {
+        "properties": {
+          "birth_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Birth Date"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "local_identifier": {
+            "title": "Local Identifier",
+            "type": "string"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "referring_clinic_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referring Clinic Id"
+          },
+          "referring_doctor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referring Doctor Id"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "local_identifier",
+          "birth_date",
+          "phone",
+          "referring_doctor_id",
+          "referring_clinic_id"
+        ],
+        "title": "PatientDetails",
+        "type": "object"
+      },
       "PatientInput": {
         "additionalProperties": false,
         "properties": {
+          "birth_date": {
+            "format": "date",
+            "title": "Birth Date",
+            "type": "string"
+          },
           "display_name": {
             "maxLength": 160,
             "minLength": 1,
             "title": "Display Name",
             "type": "string"
           },
-          "local_identifier": {
-            "maxLength": 80,
-            "minLength": 1,
-            "title": "Local Identifier",
-            "type": "string"
+          "phone": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "referring_clinic_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referring Clinic Id"
+          },
+          "referring_doctor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referring Doctor Id"
           }
         },
         "required": [
-          "local_identifier",
+          "birth_date",
           "display_name"
         ],
         "title": "PatientInput",
         "type": "object"
       },
+      "PatientPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PatientSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "PatientPage",
+        "type": "object"
+      },
+      "PatientSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "q": {
+            "maxLength": 160,
+            "title": "Q",
+            "type": "string"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "title": "PatientSearch",
+        "type": "object"
+      },
+      "PatientSummary": {
+        "properties": {
+          "birth_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Birth Date"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "local_identifier": {
+            "title": "Local Identifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "local_identifier",
+          "birth_date"
+        ],
+        "title": "PatientSummary",
+        "type": "object"
+      },
       "StudyInput": {
         "additionalProperties": false,
         "properties": {
+          "assign_referral": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssignmentInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "modality": {
             "enum": [
               "CBCT",
@@ -1310,7 +1561,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PatientDetails"
+                }
               }
             },
             "description": "Successful Response"
@@ -1332,10 +1585,189 @@
         ]
       }
     },
+    "/api/staff/patients/search": {
+      "post": {
+        "operationId": "search_profiles_api_staff_patients_search_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatientSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Profiles",
+        "tags": [
+          "studies"
+        ]
+      }
+    },
+    "/api/staff/patients/{patient_id}": {
+      "get": {
+        "operationId": "profile_api_staff_patients__patient_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Patient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Profile",
+        "tags": [
+          "studies"
+        ]
+      }
+    },
+    "/api/staff/patients/{patient_id}/contacts": {
+      "put": {
+        "operationId": "change_contacts_api_staff_patients__patient_id__contacts_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Patient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatientContacts"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Contacts",
+        "tags": [
+          "studies"
+        ]
+      }
+    },
     "/api/staff/studies": {
       "get": {
         "operationId": "staff_studies_api_staff_studies_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "patient_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Patient Id"
+            }
+          },
           {
             "in": "query",
             "name": "limit",
@@ -1651,6 +2083,57 @@
           }
         },
         "summary": "Publish",
+        "tags": [
+          "imaging imports"
+        ]
+      }
+    },
+    "/api/staff/studies/{study_id}/imports/{job_id}/reject": {
+      "post": {
+        "operationId": "reject_review_api_staff_studies__study_id__imports__job_id__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reject Review",
         "tags": [
           "imaging imports"
         ]

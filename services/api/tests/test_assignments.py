@@ -13,7 +13,7 @@ from app.models import AuditEvent
 def create_study(env):
     c = env["client"]
     patient = c.post(
-        "/api/staff/patients", json={"local_identifier": "SYNTHETIC-001", "display_name": "SYNTHETIC PATIENT"}
+        "/api/staff/patients", json={"birth_date": "2000-03-15", "display_name": "SYNTHETIC PATIENT"}
     )
     assert patient.status_code == 201, patient.text
     study = c.post(
@@ -37,7 +37,7 @@ def test_explicit_assignment_scope_and_revoke(env):
     assert c.get(f"/api/doctor/studies/{study_id}").status_code == 404
     assert c.post(f"/api/staff/studies/{study_id}/assignments", json=payload).status_code == 403
     login(env, "doctor")
-    assert c.get("/api/doctor/studies", params={"q": "SYNTHETIC-001", "limit": 1}).json()["total"] == 1
+    assert c.get("/api/doctor/studies", params={"q": "SYNTHETIC PATIENT", "limit": 1}).json()["total"] == 1
     assert c.get("/api/doctor/studies", params={"q": "absent"}).json()["total"] == 0
     assert c.get(f"/api/doctor/studies/{study_id}").status_code == 200
     env["clock"][0] = env["clock"][0].replace(second=30)
@@ -62,7 +62,7 @@ def test_admin_is_not_medical_reader_and_deactivation_invalidates_session(env):
         assert admin_client.get("/api/doctor/studies").status_code == 403
         assert (
             admin_client.post(
-                "/api/staff/patients", json={"local_identifier": "X", "display_name": "X"}
+                "/api/staff/patients", json={"birth_date": "2000-03-15", "display_name": "X"}
             ).status_code
             == 403
         )
@@ -70,16 +70,19 @@ def test_admin_is_not_medical_reader_and_deactivation_invalidates_session(env):
     assert c.get("/api/auth/me").status_code == 401
 
 
-def test_metadata_does_not_merge_by_name_and_rejects_duplicate_internal_id(env):
+def test_metadata_does_not_merge_by_name_and_rejects_manual_internal_id(env):
     c = env["client"]
     login(env, "staff")
-    a = c.post("/api/staff/patients", json={"local_identifier": "SYN-A", "display_name": "SAME NAME"})
-    b = c.post("/api/staff/patients", json={"local_identifier": "SYN-B", "display_name": "SAME NAME"})
+    a = c.post("/api/staff/patients", json={"birth_date": "2000-03-15", "display_name": "SAME NAME"})
+    b = c.post("/api/staff/patients", json={"birth_date": "2000-03-15", "display_name": "SAME NAME"})
     assert a.status_code == b.status_code == 201
     assert a.json()["id"] != b.json()["id"]
     assert (
-        c.post("/api/staff/patients", json={"local_identifier": "SYN-A", "display_name": "OTHER"}).status_code
-        == 409
+        c.post(
+            "/api/staff/patients",
+            json={"birth_date": "2000-03-15", "local_identifier": "SYN-A", "display_name": "OTHER"},
+        ).status_code
+        == 422
     )
     assert (
         c.post(
@@ -89,7 +92,8 @@ def test_metadata_does_not_merge_by_name_and_rejects_duplicate_internal_id(env):
     )
     assert (
         c.post(
-            "/api/staff/patients", json={"local_identifier": "Y", "display_name": "X", "tenant_id": "other"}
+            "/api/staff/patients",
+            json={"birth_date": "2000-03-15", "display_name": "X", "tenant_id": "other"},
         ).status_code
         == 422
     )

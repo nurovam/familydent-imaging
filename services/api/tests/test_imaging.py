@@ -342,3 +342,15 @@ def test_imaging_config_rejects_remote_database_without_connecting():
             development=True,
             imaging_root="/tmp/synthetic",
         )
+
+
+def test_zip_reports_individual_file_limit_before_reading(imaging, monkeypatch):
+    from app import dicom_validation
+
+    monkeypatch.setattr(dicom_validation, "INSTANCE_LIMIT", len(imaging["data"][0]) - 1)
+    job = queue(imaging)
+    with Session(imaging["engine"]) as db:
+        failed = db.get(DicomImportJob, UUID(job))
+        assert failed.state == "FAILED"
+        assert failed.error_code == "INSTANCE_LIMIT"
+        assert db.get(Study, UUID(imaging["sid"])).state == "REGISTERED"

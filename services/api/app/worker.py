@@ -89,6 +89,38 @@ def verify_archived(client: httpx.Client, oid: str, item: Validated):
         raise InvalidDicom("ARCHIVE_CONFLICT")
 
 
+def normalized_name(value: str) -> str:
+    return " ".join(value.replace("^", " ").split()).casefold()
+
+
+def check_patient(db: Session, patient: Patient, items: list[Validated]):
+    external = items[0].patient_id
+    if patient.birth_date:
+        for item in items:
+            if (
+                not normalized_name(item.patient_name)
+                or normalized_name(item.patient_name) != normalized_name(patient.display_name)
+                or item.birth_date != patient.birth_date.strftime("%Y%m%d")
+            ):
+                raise InvalidDicom("PATIENT_MISMATCH")
+    elif not patient.dicom_patient_id:
+        raise InvalidDicom("PATIENT_MISMATCH")
+    if db.scalar(select(Patient.id).where(Patient.id != patient.id, Patient.dicom_patient_id == external)):
+        raise InvalidDicom("PATIENT_MISMATCH")
+    # Do not let two outstanding first studies propose incompatible bindings.
+    conflict = db.scalar(
+        select(DicomImportJob.id)
+        .join(Study)
+        .where(
+            DicomImportJob.state == "REVIEW",
+            ((Study.patient_id == patient.id) & (DicomImportJob.dicom_patient_id != external))
+            | ((Study.patient_id != patient.id) & (DicomImportJob.dicom_patient_id == external)),
+        )
+    )
+    if conflict:
+        raise InvalidDicom("PATIENT_MISMATCH")
+
+
 def process_job(engine, settings: Settings, job_id: UUID):
     with Session(engine) as db, db.begin():
         # Rollback on a process crash leaves QUEUED, and no READY transition is possible.
@@ -112,7 +144,8 @@ def process_job(engine, settings: Settings, job_id: UUID):
                     for digest in job.chunk_hashes.split(","):
                         if hashlib.sha256(stream.read(CHUNK_SIZE)).hexdigest() != digest:
                             raise InvalidDicom("UPLOAD_CHANGED")
-            items = read_upload(source, job.kind, patient.local_identifier)
+            items = read_upload(source, job.kind, patient.dicom_patient_id)
+            check_patient(db, patient, items)
             modalities = {"CBCT": {"CT"}, "OPG": {"DX", "CR"}}.get(study.modality, {study.modality})
             if any(item.modality not in modalities for item in items):
                 raise InvalidDicom("MODALITY_MISMATCH")
@@ -173,6 +206,7 @@ def process_job(engine, settings: Settings, job_id: UUID):
             archive_digest, archive_size = checksum(zip_path), zip_path.stat().st_size
             db.add_all(created)
             # Reserve this UID while awaiting explicit staff review; prevents cross-study races.
+            job.dicom_patient_id = items[0].patient_id
             job.retry_at = None
             study.dicom_uid = uid
             job.study_uid, job.state = uid, "REVIEW"
