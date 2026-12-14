@@ -6,6 +6,8 @@
 
 ## Запуск и проверка
 
+- [Установка тестового стенда из Git на отдельной Linux-VM](infra/staging/README.md). Запуск через `python3 infra/staging/install.py`, пароль администратора задаётся в терминале.
+
 - [Смена пароля и восстановление доступа при потере телефона](services/api/README.md#пароль-и-потеря-телефона).
 - [Backend, локальная БД, создание аккаунтов и тесты](services/api/README.md).
 - [Frontend](apps/web/README.md): из apps/web выполнить npm ci и npm run dev, открыть http://127.0.0.1:5173. Backend нужен для входа; static UI-demo отдельно на /demo.
