@@ -17,7 +17,7 @@ def create_app(settings: Settings, now=None) -> FastAPI:
         version="0.1.0",
         docs_url=None,
         redoc_url=None,
-        openapi_url="/api/openapi.json" if settings.development else None,
+        openapi_url="/api/openapi.json" if settings.development and not settings.synthetic_staging else None,
     )
     app.state.settings = settings
     app.state.now = now or (lambda: datetime.now(UTC))

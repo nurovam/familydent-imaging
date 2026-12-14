@@ -286,7 +286,8 @@ def main():
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--job", type=UUID, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    local_settings()
+    if os.getenv("FD_SYNTHETIC_STAGING") != "true":
+        local_settings()
     settings = Settings.from_env()
     engine = create_engine(settings.database_url, hide_parameters=True)
     if args.job:

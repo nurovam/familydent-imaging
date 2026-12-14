@@ -16,12 +16,29 @@ class Settings:
     public_origin: str
     development: bool = False
     doctor_smtp: bool = False
+    synthetic_staging: bool = False
     imaging_root: str = ""
     orthanc_url: str = "http://127.0.0.1:8044"
     viewer_origin: str = "http://127.0.0.1:8091"
 
     def __post_init__(self):
-        if self.imaging_root:
+        if self.synthetic_staging:
+            database = make_url(self.database_url)
+            if (
+                not self.development
+                or self.doctor_smtp
+                or database.host != "db"
+                or database.port != 5432
+                or database.database != "familydent_staging"
+                or database.username != "familydent_app"
+                or database.query
+                or self.orthanc_url != "http://orthanc:8042"
+                or self.imaging_root != "/srv/imaging"
+                or self.public_origin != "http://127.0.0.1:18080"
+                or self.viewer_origin != "http://127.0.0.1:18081"
+            ):
+                raise ValueError("Invalid isolated synthetic staging configuration")
+        elif self.imaging_root:
             # This first integration is explicitly local and synthetic-only.
             if not self.development:
                 raise ValueError("Imaging is currently restricted to local development")
@@ -59,6 +76,7 @@ class Settings:
             public_origin=os.environ["PUBLIC_ORIGIN"],
             development=os.getenv("DEVELOPMENT") == "true",
             doctor_smtp=automatic_enabled(os.environ),
+            synthetic_staging=os.getenv("FD_SYNTHETIC_STAGING") == "true",
             imaging_root=os.getenv("IMAGING_ROOT", ""),
             orthanc_url=os.getenv("ORTHANC_URL", "http://127.0.0.1:8044"),
             viewer_origin=os.getenv("VIEWER_ORIGIN", "http://127.0.0.1:8091"),

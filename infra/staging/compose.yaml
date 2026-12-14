@@ -1,0 +1,143 @@
+name: familydent-staging
+x-app: &app
+  image: familydent-staging-api:local
+  pull_policy: never
+  networks: [private]
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+
+x-runtime: &runtime
+  FD_SYNTHETIC_STAGING: "true"
+  DEVELOPMENT: "true"
+  DATABASE_URL: postgresql+psycopg://familydent_app:${APP_DB_PASSWORD:?run installer}@db:5432/familydent_staging
+  PUBLIC_ORIGIN: http://127.0.0.1:18080
+  VIEWER_ORIGIN: http://127.0.0.1:18081
+  ORTHANC_URL: http://orthanc:8042
+  IMAGING_ROOT: /srv/imaging
+  TOTP_KEY: ${TOTP_KEY:?run installer}
+  AUTH_KEY: ${AUTH_KEY:?run installer}
+
+services:
+  db:
+    image: postgres:16@sha256:d4c3314b2dd74ff23cd6cd07e4d7e737cb6ef791c22a7cbd744cfbfb4815df72
+    restart: unless-stopped
+    networks: [private]
+    environment:
+      POSTGRES_USER: familydent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run installer}
+      POSTGRES_DB: familydent_staging
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?run installer}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ../local/init-db.sh:/docker-entrypoint-initdb.d/10-role.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "familydent", "-d", "familydent_staging"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+
+  orthanc:
+    image: orthancteam/orthanc:25.11.0@sha256:f6a9b77d0d7d743d56abdedf2ab3d08ba343c153ee0b2034c70754ee6ee06bed
+    networks: [private]
+    logging: {driver: "none"}
+    restart: unless-stopped
+    environment:
+      DICOM_WEB_PLUGIN_ENABLED: "true"
+    volumes:
+      - ../local/imaging/orthanc.json:/etc/orthanc/orthanc.json:ro
+      - archive:/var/lib/orthanc/db
+
+  ohif:
+    image: ohif/app:v3.11.0@sha256:dee5c696c712082fdd4321b6f5ad94846dc97df5d970548ca0e1d5289667b047
+    networks: [private]
+    logging: {driver: "none"}
+    restart: unless-stopped
+    volumes:
+      - ../local/imaging/app-config.js:/usr/share/nginx/html/app-config.js:ro
+
+  migrate:
+    <<: *app
+    profiles: [setup]
+    environment:
+      MIGRATION_DATABASE_URL: postgresql+psycopg://familydent:${POSTGRES_PASSWORD:?run installer}@db:5432/familydent_staging
+    command: ["alembic", "upgrade", "head"]
+
+  bootstrap:
+    <<: *app
+    profiles: [setup]
+    environment: *runtime
+    command: ["python", "-m", "app.manage", "bootstrap-admin"]
+
+  api:
+    <<: *app
+    build:
+      context: ../../services/api
+      dockerfile: ../../infra/staging/api.Dockerfile
+    environment: *runtime
+    restart: unless-stopped
+    volumes: [imports:/srv/imaging]
+    depends_on:
+      db: {condition: service_healthy}
+      orthanc: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/api/health', timeout=3); urlopen('http://orthanc:8042/system', timeout=3)"]
+      interval: 10s
+      start_period: 20s
+      start_interval: 2s
+      timeout: 8s
+      retries: 6
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    environment: *runtime
+    restart: unless-stopped
+    volumes: [imports:/srv/imaging]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"].replace("postgresql+psycopg:", "postgresql:"), connect_timeout=3) as db:
+              lock = db.execute("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=736245910 AND granted)").fetchone()
+              exit(0 if lock[0] else 1)
+      interval: 20s
+      start_period: 15s
+      start_interval: 2s
+      timeout: 5s
+      retries: 3
+
+  web:
+    image: familydent-staging-web:local
+    pull_policy: never
+    build:
+      context: ../..
+      dockerfile: infra/staging/web.Dockerfile
+    networks: [private, ingress]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:18081:8081"
+    depends_on:
+      api: {condition: service_healthy}
+      ohif: {condition: service_started}
+
+networks:
+  private: {internal: true}
+  ingress: {}
+volumes:
+  postgres: &persistent
+    labels:
+      fd.staging.keys: ${FD_STAGING_KEYS:?run installer}
+  archive: *persistent
+  imports: *persistent
