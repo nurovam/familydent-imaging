@@ -32,32 +32,43 @@ def ready(db: Session, request: Request, ctx: Context, study_id: UUID) -> Study:
     return study
 
 
-def still_allowed(request: Request, user_id: UUID, session_hash: str, study_id: UUID) -> bool:
+def published_instance(study_id: UUID):
+    return (DicomInstance.study_id == study_id) & DicomInstance.job_id.in_(
+        select(DicomImportJob.id).where(
+            DicomImportJob.study_id == study_id, DicomImportJob.state == "PUBLISHED"
+        )
+    )
+
+
+def still_allowed(check: Session, request: Request, user_id: UUID, session_hash: str, study_id: UUID) -> bool:
+    # Under PostgreSQL READ COMMITTED this scalar SELECT takes a fresh snapshot,
+    # even when reusing the request connection after a slow archive read.
     now = request.app.state.now()
-    with Session(request.app.state.engine) as check:
-        return bool(
-            check.scalar(
-                select(Study.id).where(Study.id == study_id, Study.state == "READY", doctor_scope(user_id))
-            )
-        ) and bool(
-            check.scalar(
-                select(AuthSession.token_hash)
-                .join(User, User.id == AuthSession.user_id)
-                .where(
-                    AuthSession.token_hash == session_hash,
-                    AuthSession.user_id == user_id,
-                    AuthSession.revoked_at.is_(None),
-                    User.active.is_(True),
-                    User.totp_secret.is_not(None),
-                    AuthSession.last_seen_at > now - timedelta(minutes=30),
-                    AuthSession.created_at > now - timedelta(hours=8),
-                )
+    active_session = (
+        select(AuthSession.token_hash)
+        .join(User, User.id == AuthSession.user_id)
+        .where(
+            AuthSession.token_hash == session_hash,
+            AuthSession.user_id == user_id,
+            AuthSession.revoked_at.is_(None),
+            User.active.is_(True),
+            User.totp_secret.is_not(None),
+            AuthSession.last_seen_at > now - timedelta(minutes=30),
+            AuthSession.created_at > now - timedelta(hours=8),
+        )
+        .exists()
+    )
+    return bool(
+        check.scalar(
+            select(Study.id).where(
+                Study.id == study_id, Study.state == "READY", doctor_scope(user_id), active_session
             )
         )
+    )
 
 
-def enforce_fresh(request: Request, ctx: Context, study_id: UUID):
-    if not still_allowed(request, ctx.user.id, ctx.session.token_hash, study_id):
+def enforce_fresh(db: Session, request: Request, ctx: Context, study_id: UUID):
+    if not still_allowed(db, request, ctx.user.id, ctx.session.token_hash, study_id):
         raise HTTPException(404, "STUDY_UNAVAILABLE")
 
 
@@ -85,7 +96,7 @@ def file_response(
 ):
     if not path.is_file() or path.stat().st_size != size or checksum(path) != sha256:
         raise HTTPException(503, "ORIGINAL_UNAVAILABLE")
-    enforce_fresh(request, ctx, study_id)
+    enforce_fresh(db, request, ctx, study_id)
     range_header = request.headers.get("range")
     if request.headers.get("if-range") not in {None, '"' + sha256 + '"'}:
         range_header = None
@@ -112,8 +123,9 @@ def file_response(
                 source.seek(start)
                 remaining = end - start + 1
                 while remaining:
-                    if not still_allowed(request, user_id, session_hash, study_id):
-                        return
+                    with Session(request.app.state.engine) as check:
+                        if not still_allowed(check, request, user_id, session_hash, study_id):
+                            return
                     data = source.read(min(64 * 1024, remaining))
                     if not data:
                         return
@@ -153,9 +165,7 @@ def images(
                 "url": f"/api/doctor/studies/{study_id}/instances/{i.id}/original",
             }
             for i in db.scalars(
-                select(DicomInstance)
-                .where(DicomInstance.study_id == study_id)
-                .order_by(DicomInstance.sop_uid)
+                select(DicomInstance).where(published_instance(study_id)).order_by(DicomInstance.sop_uid)
             )
         ],
     }
@@ -197,7 +207,7 @@ def download_instance(
 ):
     ready(db, request, ctx, study_id)
     instance = db.scalar(
-        select(DicomInstance).where(DicomInstance.id == instance_id, DicomInstance.study_id == study_id)
+        select(DicomInstance).where(DicomInstance.id == instance_id, published_instance(study_id))
     )
     if not instance:
         raise HTTPException(404, "INSTANCE_UNAVAILABLE")
@@ -256,16 +266,38 @@ def dicomweb(
     if not sid:
         raise HTTPException(404, "STUDY_UNAVAILABLE")
     study = ready(db, request, ctx, sid)
-    instances = list(db.scalars(select(DicomInstance).where(DicomInstance.study_id == sid)))
-    series = {i.series_uid for i in instances}
-    sops = {i.sop_uid for i in instances}
     root = f"studies/{uid}"
-    paths = {"studies", root + "/metadata", root + "/series", root + "/instances"}
-    for s in series:
-        paths.update({root + f"/series/{s}/metadata", root + f"/series/{s}/instances"})
-    for i in instances:
-        base = root + f"/series/{i.series_uid}/instances/{i.sop_uid}"
-        paths.update({base + "/metadata", base + "/frames/1"})
+    frame_request = len(parts) == 8 and parts[6] == "frames"
+    if frame_request:
+        number = parts[7]
+        if (
+            parts[2] != "series"
+            or parts[4] != "instances"
+            or not valid_uid(parts[3])
+            or not valid_uid(parts[5])
+            or not re.fullmatch(r"[1-9][0-9]{0,3}", number)
+            or not db.scalar(
+                select(DicomInstance.id).where(
+                    published_instance(sid),
+                    DicomInstance.series_uid == parts[3],
+                    DicomInstance.sop_uid == parts[5],
+                    DicomInstance.frames >= int(number),
+                )
+            )
+        ):
+            raise HTTPException(404, "STUDY_UNAVAILABLE")
+        paths = {path}
+        series, sops = {parts[3]}, {parts[5]}
+    else:
+        index = db.execute(
+            select(DicomInstance.series_uid, DicomInstance.sop_uid).where(published_instance(sid))
+        ).all()
+        series = {row.series_uid for row in index}
+        sops = {row.sop_uid for row in index}
+        paths = {"studies", root + "/metadata", root + "/series", root + "/instances"}
+        for s in series:
+            paths.update({root + f"/series/{s}/metadata", root + f"/series/{s}/instances"})
+        paths.update(root + f"/series/{s}/instances/{sop}/metadata" for s, sop in index)
     if path not in paths or (
         path != "studies" and request.query_params.getlist("StudyInstanceUID") not in ([], [uid])
     ):
@@ -281,7 +313,11 @@ def dicomweb(
                 request.method,
                 "/dicom-web/" + path,
                 params=httpx.QueryParams(tuple(query)),
-                headers={"Accept": request.headers.get("accept", "application/dicom+json")},
+                headers={
+                    "Accept": request.headers.get("accept", "*/*")
+                    if frame_request
+                    else "application/dicom+json"
+                },
             ) as upstream:
                 if upstream.status_code != 200:
                     raise HTTPException(502, "ARCHIVE_UNAVAILABLE")
@@ -291,22 +327,31 @@ def dicomweb(
                     if len(data) > 32 * 1024 * 1024:
                         raise HTTPException(502, "ARCHIVE_LIMIT")
                 content_type = upstream.headers.get("content-type", "application/octet-stream")
-        enforce_fresh(request, ctx, sid)
+        enforce_fresh(db, request, ctx, sid)
         audit(db, request, "dicom.read", actor=ctx.user.id, study=study.id)
         if request.method == "HEAD":
             return Response(media_type=content_type)
-        if "json" in content_type:
+        if not frame_request:
+            if content_type.split(";", 1)[0].strip().lower() not in {
+                "application/dicom+json",
+                "application/json",
+            }:
+                raise HTTPException(502, "ARCHIVE_UNAVAILABLE")
             import json
 
             items = json.loads(data)
             if not isinstance(items, list):
                 raise ValueError()
+            if path == "studies":
+                series.add("")
+            if path == "studies" or path.endswith("/series"):
+                sops.add("")
             filtered = [
                 item
                 for item in items
                 if tag(item, "0020000D") in {"", uid}
-                and tag(item, "0020000E") in {"", *series}
-                and tag(item, "00080018") in {"", *sops}
+                and tag(item, "0020000E") in series
+                and tag(item, "00080018") in sops
             ]
             return JSONResponse(remove_bulk(filtered), media_type="application/dicom+json")
         return Response(bytes(data), media_type=content_type)

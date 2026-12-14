@@ -1,6 +1,6 @@
 # Защищённый imaging — локальная проверка
 
-Только synthetic development на Linux. Это первый сквозной сценарий; совместимость с клиническими экспортами Romexis и диагностическая пригодность не подтверждены. Реальные DICOM, NAS, SMTP и production не подключать.
+Только synthetic development на Linux. Совместимость с клиническими экспортами Romexis и диагностическая пригодность не подтверждены. Реальные DICOM, NAS, SMTP и production не подключать.
 
 ## Запуск
 
@@ -22,27 +22,26 @@ Linux host-network adapter нужен лишь для соединения ко�
 
 1. Для готовых metadata fixtures выполнить seed-studies по backend README. Или создать synthetic пациента с внутренним ID вида SYN-IMPORT-001 и новое исследование.
 2. Из services/api: `uv run python -m app.synthetic_dicom --patient-id SYN-DEMO-001`. Заменить ID на точный внутренний ID выбранной synthetic записи. Получится игнорируемый infra/local/synthetic-upload.zip, восемь геометрических CT-срезов. UID случайный на каждый запуск; клинические файлы генератор не читает.
-3. Сотрудник открывает исследование → «Импорт DICOM» → выбирает ZIP → «Загрузить на проверку». Worker переводит QUEUED → REVIEW либо FAILED с безопасным кодом.
+3. Сотрудник открывает исследование → «Импорт DICOM» → выбирает ZIP → «Загрузить на проверку». Браузер сверяет контрольные суммы и отправляет части по 4 МиБ. После обрыва снова выберите тот же файл под тем же сотрудником и нажмите «Продолжить загрузку». После последней части worker переводит QUEUED → REVIEW либо FAILED с безопасным кодом.
 4. Сверить выбранного пациента/исследование, UID и количество файлов. Подтвердить checkbox и «Подтвердить исследование». Только теперь study READY/job PUBLISHED.
 5. Назначить врачу через существующий диалог. Врач открывает исследование → «Открыть просмотр» либо «Скачать DICOM». ZIP содержит только неизменённые оригиналы, без Romexis Viewer, DICOMDIR и дополнительных документов.
 6. Отозвать назначение сотрудником: следующие metadata/frame/HEAD/Range/download запросы закрываются. Данные, уже полученные браузером или сохранённые врачом, отозвать невозможно.
 
 ## Контракт и защита
 
-- POST /api/staff/studies/{id}/imports — raw body application/dicom или application/zip, origin+CSRF+MFA, роль imaging_staff, один активный импорт на REGISTERED study. Filename не сохраняется и не участвует в пути.
+- Браузер использует [возобновляемые загрузки](DICOM_CAPACITY.md).
+- POST /api/staff/studies/{id}/imports — совместимость со старым клиентом до 32 МиБ, raw body application/dicom или application/zip, origin+CSRF+MFA, роль imaging_staff, один активный импорт на REGISTERED study. Filename не сохраняется и не участвует в пути.
 - GET .../{id}/imports — состояния/безопасный error_code/UID/count. Это staff-only, не отдельное право врача на job.
 - POST .../{id}/imports/{job}/publish {confirmed:true} — точная связь job/study, REVIEW и повторная проверка REGISTERED. Worker не публикует самостоятельно.
 - GET /api/doctor/studies/{id}/imaging — только READY+PUBLISHED и действующее явное назначение, membership, clinic, doctor и MFA session. Admin по роли снимков не видит.
 - /api/imaging/dicom-web/... — только GET/HEAD whitelist конкретного Study/Series/SOP из опубликованного индекса. Global QIDO, patient-history, WADO-URI, STOW, BulkDataURI и произвольные URLs закрыты. Range здесь намеренно400; resumable поддерживается только для оригиналов.
 - /api/doctor/studies/{id}/originals и /instances/{instance}/original — GET/HEAD, SHA256-проверка перед ответом, single-range206/416, ETag/If-Range, no-store. На каждом запросе и между64KiB chunks проверяются свежие права/сессия. При отзыве поток обрывается; audit result aborted. Первоначальная DB-транзакция не удерживается во время скачивания.
-- PG job queue переживает перезапуск. Один local worker через advisory lock, отдельный child на job, wall60s/CPU45s/address space768MiB. Crash не создаёт READY; повтор QUEUED возможен без overwrite Orthanc, с byte-exact readback SHA256. Входные ZIP и неиндексированные crash leftovers остаются приватными; автоматического удаления медицинских файлов нет.
+- PG job queue переживает перезапуск. Один local worker через advisory lock, отдельный child на job, wall 600 с, CPU 240 с, память 768 МиБ. Crash не создаёт READY; повтор QUEUED возможен без overwrite Orthanc, с byte-exact readback SHA256. Входные ZIP и неиндексированные crash leftovers остаются приватными; автоматического удаления медицинских файлов нет.
 - Аудит: import queued/validated/failed/published, imaging open, dicom read, download started/finished плюс текущие auth/assignment события. Ни filenames, parser exception text, payload, credentials, cookie или OTP не логируются.
 
 ## Ограничения этапа
 
-Part-10, CT Image Storage, uncompressed Explicit/Implicit VR Little Endian, один grayscale frame/instance. Upload32MiB, instance16MiB, максимум256 файлов, expanded64MiB, ratio100. ZIP с path traversal, absolute/Windows paths, symlink/special entries, encryption, повреждением, разными study UID или повтором SOP отвергается. PatientID должен точно совпасть с local_identifier; ФИО не используется для сопоставления. Это не полная DICOM conformance validation и не настройка объёма для реальных CBCT.
-
-Локальный storage threshold256MiB — предохранитель dev, не атомарная многопользовательская квота. Failed/crash artifacts не очищаются автоматически; оператор пересоздаёт только специально disposable стенд. Production storage reservation, cleanup TTL временных артефактов, backpressure/concurrency, external scanner/process sandbox и measured limits — перед пилотом отдельным этапом. Нельзя запускать этот dev worker на реальных файлах.
+Актуальные [профили DICOM, лимиты, восстановление, замеры и проверка Romexis](DICOM_CAPACITY.md). В браузере ZIP до 1 ГиБ и один DICOM до 64 МиБ. Только синтетические данные. Проверка структуры и размеров не подтверждает диагностическую пригодность. Production, NAS и автоматическое удаление выключены.
 
 ## Проверки
 
@@ -53,6 +52,7 @@ IMAGING_API_PORT=8101 docker compose -f infra/local/compose.yaml --profile test 
 cd services/api
 uv run pytest -q
 uv run python browser_check.py
+uv run python context_selection_check.py
 ```
 
 Команды последовательны: обе очищают только familydent_test, не familydent_dev. Browser создаёт временный каталог synthetic imports и удаляет только его. Не запускать dev worker с TEST_DATABASE_URL. После теста восстановить dev viewer upstream командой из корня:
@@ -63,20 +63,6 @@ docker compose -f infra/local/compose.yaml --profile imaging up -d viewer
 
 Обязательный backend CI запускает реальные PostgreSQL/Orthanc/OHIF и тот же browser scenario; requirements с hashes, снимки только synthetic, retention7days. Старый spike остаётся отдельным regression job. Публикация образов/deployment выключены.
 
-Проверено локально: 27 pytest, реальный browser workflow с OHIF canvas и8 frames, byte-exact ZIP, отзыв frame/Range и stream abort. Static: Ruff/mypy/OpenAPI; frontend lint/types/test/build, npm audit0, pip-audit0; 19 исходных design assets неизменны. Проверены synthetic screenshots import320/375/768/1440 и матрица кабинетов320–1920, горизонтального overflow нет. Системная сборка Node24.15 не поддерживает TS strip; использовать установленный Node24.18 из nvm, CI использует официальный Node24.
+## История проверок
 
-## Результат отдельного ревью
-
-Независимое read-only ревью всей ветки не выявило Critical/Important blockers в согласованных synthetic-local границах. Reviewer отдельно проверил исходники, migration, Ruff/format/OpenAPI/whitespace и in-memory hostile archive/Range probes. Полный PostgreSQL/browser прогон выполнен автором реализации, не reviewer, чтобы не запускать два очищающих testdb сценария одновременно.
-
-Решения по отложенным областям, рассмотренным reviewer:
-
-- Клинические Romexis, compressed/enhanced/multiframe, полная DICOM conformance и диагностическая точность остаются вне этапа. Цена ошибочного применения: неподтверждённая совместимость/качество диагностики, поэтому реальные файлы запрещены.
-- Объём реальных CBCT, throughput, atomic quotas, учёт ёмкости Orthanc, orphan/TTL cleanup, pool saturation, backpressure и multi-worker scaling требуют отдельного этапа измерений/эксплуатации. Цена переноса текущих dev лимитов в работу: исчерпание места/соединений или отказ импорта; production не разрешён.
-- TLS, service auth и изоляция от других локальных процессов не моделируются loopback стендом. Он доверяет машине разработчика; перед рабочим запуском topology должна быть заменена private service network без host Orthanc ports.
-- Уже переданные/буферизованные байты не отзываются. Backend закрывает последующие запросы и прекращает генерацию новых chunks. Ошибочно считать отзыв дистанционным удалением скачанных копий.
-- Точные aggregate QIDO labels/counts после частичного crash и subset retry, а также визуальные ошибки expired session/failed download/archive outage reviewer не подтвердил отдельным live прогоном. Это не расширяет опубликованный instance/frame whitelist; перед пилотом нужны соответствующие recovery/UX сценарии.
-- Power-loss durability, вмешательство оператора в storage, backups/restore и operational recovery — отдельный эксплуатационный этап. Текущий тест покрывает process interruption, не отказ диска/питания.
-- Patient access/recovery, независимые клиники, SMTP/NAS и лицензированная Romexis Viewer distribution остаются согласованным backlog. Их отсутствие нельзя считать готовностью полного MVP; bundle и production выключены.
-
-Незначительные замечания, отложенные reviewer: нет. Следующая часть после приёмки этого PR — совместимость форматов/размеров на разрешённых обезличенных fixtures и эксплуатационная подготовка; не начинать без новой команды владельца.
+Исходный сценарий PR #5 проверял однокадровый CT, ручную публикацию, OHIF, скачивание, изоляцию и отзыв. Ограничения на форматы, размер и повторные попытки пересмотрены в [следующем этапе](DICOM_CAPACITY.md). Для рабочего запуска по-прежнему нужны изолированная сеть, защита процессов, проверка клинической совместимости, испытания при потере питания, backup/restore и эксплуатационная приёмка. Данные, уже переданные в браузер, отозвать невозможно.

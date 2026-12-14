@@ -309,6 +309,70 @@
         "title": "StudySummary",
         "type": "object"
       },
+      "UploadManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "hashes": {
+            "items": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Hashes",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "zip",
+              "dicom"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "size": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1073741824.0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "size",
+          "kind",
+          "hashes"
+        ],
+        "title": "UploadManifest",
+        "type": "object"
+      },
+      "UploadProgress": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "next_chunk": {
+            "title": "Next Chunk",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "UPLOADING",
+              "QUEUED"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "next_chunk",
+          "state"
+        ],
+        "title": "UploadProgress",
+        "type": "object"
+      },
       "UserInput": {
         "additionalProperties": false,
         "properties": {
@@ -1587,6 +1651,172 @@
           }
         },
         "summary": "Publish",
+        "tags": [
+          "imaging imports"
+        ]
+      }
+    },
+    "/api/staff/studies/{study_id}/uploads": {
+      "post": {
+        "operationId": "begin_api_staff_studies__study_id__uploads_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadManifest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Begin",
+        "tags": [
+          "imaging imports"
+        ]
+      }
+    },
+    "/api/staff/studies/{study_id}/uploads/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_api_staff_studies__study_id__uploads__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel",
+        "tags": [
+          "imaging imports"
+        ]
+      }
+    },
+    "/api/staff/studies/{study_id}/uploads/{job_id}/chunks/{index}": {
+      "put": {
+        "operationId": "put_chunk_api_staff_studies__study_id__uploads__job_id__chunks__index__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "title": "Index",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Chunk",
         "tags": [
           "imaging imports"
         ]

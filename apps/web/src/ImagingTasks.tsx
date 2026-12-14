@@ -1,10 +1,19 @@
 import { UiIcon } from './UiIcon';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, errorText, type ServerStudy } from './api';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, errorText, type ServerStudy } from './api';
+import { uploadDicom, uploadError } from './dicomUpload';
 
-type ImportJob = { id: string; state: string; study_uid: string | null; instances: number; error_code: string | null };
-const states: Record<string, string> = { QUEUED: 'В очереди на проверку', REVIEW: 'Ожидает подтверждения', FAILED: 'Проверка не пройдена', PUBLISHED: 'Доступно врачу' };
-const failures: Record<string, string> = { PATIENT_MISMATCH: 'ID пациента в DICOM не совпадает с выбранной записью.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Небезопасный архив. Проверьте его содержимое.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
+type ImportJob = { frames: number; can_resume: boolean; id: string; state: string; study_uid: string | null; instances: number; error_code: string | null };
+const states: Record<string, string> = { UPLOADING: 'Загрузка не завершена', QUEUED: 'В очереди на проверку', REVIEW: 'Ожидает подтверждения', FAILED: 'Проверка не пройдена', PUBLISHED: 'Доступно врачу' };
+const failures: Record<string, string> = {
+  UPLOAD_CANCELLED: 'Загрузка отменена.',
+  UPLOAD_EXPIRED: 'Прошло 24 часа без передачи данных. Начните заново.',
+  MODALITY_MISMATCH: 'Тип снимка не совпадает с зарегистрированным исследованием.',
+  ARCHIVE_FAILED: 'Не удалось сохранить исследование в архиве. Сообщите администратору.',
+  ARCHIVE_FULL: 'Архив заполнен. Сообщите администратору.',
+  LOCAL_STORAGE_LIMIT: 'Недостаточно места для обработки. Сообщите администратору.',
+  UPLOAD_CHANGED: 'Контрольная сумма файла изменилась. Начните заново.',
+  PATIENT_MISMATCH: 'ID пациента в DICOM не совпадает с выбранной записью.', MIXED_STUDIES: 'Архив содержит разные исследования.', UNSAFE_ARCHIVE: 'Небезопасный архив. Проверьте его содержимое.', UNSUPPORTED_DICOM: 'Этот формат DICOM пока не поддерживается.', STUDY_UID_CONFLICT: 'UID уже связан с другим исследованием.', STUDY_UID_MISMATCH: 'UID не совпадает с зарегистрированным исследованием.' };
 
 export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; csrf: string; onPublished: () => Promise<void> }) {
   const [jobs, setJobs] = useState<ImportJob[]>([]);
@@ -14,24 +23,71 @@ export function ImportTask({ study, csrf, onPublished }: { study: ServerStudy; c
   const [fileName, setFileName] = useState('');
   const reload = useCallback(async () => setJobs(await api<ImportJob[]>(`/staff/studies/${study.id}/imports`)), [study.id]);
   useEffect(() => { const controller = new AbortController(); api<ImportJob[]>(`/staff/studies/${study.id}/imports`, { signal: controller.signal }).then(setJobs).catch(e => { if (!controller.signal.aborted) setMessage(errorText(e)); }); return () => controller.abort(); }, [study.id]);
-  useEffect(() => { if (!jobs.some(j => j.state === 'QUEUED')) return; const timer = setInterval(() => { reload().catch(e => setMessage(errorText(e))); }, 2000); return () => clearInterval(timer); }, [jobs, reload]);
+  useEffect(() => {
+    if (!jobs.some(job => job.state === 'QUEUED')) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const updated = await api<ImportJob[]>(`/staff/studies/${study.id}/imports`, { signal: controller.signal });
+        if (!controller.signal.aborted) { setMessage(''); setJobs(updated); }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setMessage(errorText(error));
+          timer = setTimeout(poll, 5000);
+        }
+      }
+    }
+    timer = setTimeout(poll, 2000);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [jobs, study.id]);
+  const path = `/staff/studies/${study.id}/uploads`;
+  const incomplete = jobs.find(job => job.state === 'UPLOADING');
+  const transfer = useRef<AbortController | null>(null);
+  useEffect(() => () => transfer.current?.abort(), [study.id]);
+
   async function upload(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = event.currentTarget; const file = new FormData(form).get('dicom');
-    if (!(file instanceof File) || !file.size) return;
-    if (file.size > 32 * 1024 * 1024) { setMessage('Файл превышает 32 МиБ.'); return; }
-    setBusy(true); setMessage('');
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = new FormData(form).get('dicom');
+    if (!(file instanceof File) || !file.size) { setMessage('Выберите непустой файл.'); return; }
+    const controller = new AbortController();
+    transfer.current = controller;
+    setBusy(true);
     try {
-      const response = await fetch(`/api/staff/studies/${study.id}/imports`, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf, 'Content-Type': file.name.toLowerCase().endsWith('.zip') ? 'application/zip' : 'application/dicom' }, body: file });
-      if (!response.ok) throw new ApiError(response.status, 'IMPORT_FAILED');
-      const queued: ImportJob = await response.json();
-      setJobs(current => [queued, ...current]); form.reset(); setFileName(''); await reload();
+      await uploadDicom(file, path, csrf, controller.signal, setMessage);
+      form.reset();
+      setFileName('');
+      setMessage('');
+    } catch (e) {
+      if (!controller.signal.aborted) setMessage(uploadError(e));
+    } finally {
+      if (!controller.signal.aborted) {
+        try { await reload(); } catch (e) { setMessage(errorText(e)); }
+        setBusy(false);
+      }
+    }
+  }
+
+  async function cancelUpload() {
+    if (!incomplete?.can_resume) return;
+    setBusy(true);
+    try {
+      await api(`${path}/${incomplete.id}/cancel`, { method: 'POST', csrf });
+      await reload();
+      setMessage('');
     } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); }
   }
   const active = jobs.find(j => j.state === 'REVIEW');
   const phase = jobs.some(j => j.state === 'PUBLISHED') ? 2 : jobs.some(j => ['QUEUED', 'REVIEW'].includes(j.state)) ? 1 : 0;
-  return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. Один DICOM или ZIP, до 32 МиБ. Файлы станут доступны врачу после проверки и подтверждения.</p>
-    {study.state === 'REGISTERED' && !jobs.some(j => ['QUEUED', 'REVIEW', 'PUBLISHED'].includes(j.state)) && <form className="stack task-form" onSubmit={upload}><label className="dicom-dropzone"><UiIcon name="upload" /><strong>{fileName || 'Выберите DICOM или ZIP'}</strong><span>{fileName ? 'Нажмите, чтобы заменить файл' : 'Один файл или архив · до 32 МиБ'}</span><span className="file-picker-label">Выбрать файл</span><input name="dicom" type="file" aria-label="DICOM или ZIP" accept=".dcm,.dicom,.zip" disabled={busy} onChange={event => setFileName(event.target.files?.[0]?.name ?? '')} required /></label><button className="btn primary" disabled={busy}>{busy ? 'Загрузка…' : 'Загрузить на проверку'}</button></form>}
-    {jobs.map(job => <div key={job.id} className={`import-status ${job.state === 'FAILED' ? 'is-error' : job.state === 'PUBLISHED' ? 'is-published' : ''}`}><div className="import-status-title"><UiIcon name={job.state === 'PUBLISHED' ? 'check' : job.state === 'FAILED' ? 'shield' : 'studies'} /><strong>{states[job.state]}</strong></div>{job.state === 'FAILED' && <p>{failures[job.error_code ?? ''] ?? 'Файл не прошёл проверку. Проверьте DICOM и ограничения импорта.'}</p>}{job.study_uid && <p className="dicom-uid">Study UID: {job.study_uid}<br />Файлов: {job.instances}</p>}</div>)}
+  return <section className="panel panel-pad task-panel import-task"><h2>Импорт DICOM</h2><p className="task-context">{study.title} · {study.local_identifier}</p><ol className="import-steps" aria-label="Этапы импорта">{['Загрузка', 'Проверка', 'Готово'].map((name, index) => <li key={name} className={index === phase ? 'active' : index < phase ? 'complete' : ''} aria-current={index === phase ? 'step' : undefined}><span>{index < phase ? <UiIcon name="check" /> : index + 1}</span>{name}</li>)}</ol><p className="form-intro">Только синтетические снимки. DICOM до 64 МиБ или ZIP до 1 ГиБ. Файлы станут доступны врачу после проверки и подтверждения.</p>
+    {study.state === 'REGISTERED' && (!incomplete || incomplete.can_resume) && !jobs.some(j => ['QUEUED', 'REVIEW', 'PUBLISHED'].includes(j.state)) && <form className="stack task-form" onSubmit={upload}><label className="dicom-dropzone"><UiIcon name="upload" /><strong>{fileName || 'Выберите DICOM или ZIP'}</strong><span>{fileName ? 'Нажмите, чтобы заменить файл' : 'Один файл или архив'}</span><span className="file-picker-label">Выбрать файл</span><input name="dicom" type="file" aria-label="DICOM или ZIP" accept=".dcm,.dicom,.zip" disabled={busy} onChange={event => setFileName(event.target.files?.[0]?.name ?? '')} required /></label><button className="btn primary" disabled={busy}>{busy ? 'Загрузка…' : incomplete ? 'Продолжить загрузку' : 'Загрузить на проверку'}</button></form>}
+    {jobs.map(job => <div key={job.id} className={`import-status ${job.state === 'FAILED' ? 'is-error' : job.state === 'PUBLISHED' ? 'is-published' : ''}`}><div className="import-status-title"><UiIcon name={job.state === 'PUBLISHED' ? 'check' : job.state === 'FAILED' ? 'shield' : 'studies'} /><strong>{states[job.state]}</strong></div>
+      {job.state === 'UPLOADING' && !busy && (job.can_resume ? <>
+        <p>Выберите исходный файл. Принятые части сохраняются на 24 часа.</p>
+        <button type="button" className="btn" onClick={cancelUpload}>Отменить загрузку</button>
+      </> : <p>Продолжить передачу может сотрудник, начавший загрузку.</p>)}
+      {job.state === 'FAILED' && <p>{failures[job.error_code ?? ''] ?? 'Файл не прошёл проверку. Проверьте DICOM и ограничения импорта.'}</p>}{job.study_uid && <p className="dicom-uid">Study UID: {job.study_uid}<br />Файлов: {job.instances} · Кадров: {job.frames}</p>}</div>)}
     {active && <div className="stack"><label className="review-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />Подтверждаю: файлы относятся к пациенту {study.local_identifier} и этому исследованию.</label><button className="btn primary" disabled={!confirmed || busy} onClick={async () => { setBusy(true); try { await api(`/staff/studies/${study.id}/imports/${active.id}/publish`, { method: 'POST', csrf, body: { confirmed: true } }); await reload(); await onPublished(); } catch (e) { setMessage(errorText(e)); } finally { setBusy(false); } }}>Подтвердить исследование</button></div>}
     <p className="form-feedback" role="status">{message}</p></section>;
 }

@@ -5,17 +5,38 @@ import re
 import stat
 import warnings
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 
 import pydicom
-from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, ImplicitVRLittleEndian
+from pydicom.pixels import get_decoder
+from pydicom.uid import (
+    ComputedRadiographyImageStorage,
+    CTImageStorage,
+    DigitalIntraOralXRayImageStorageForPresentation,
+    DigitalXRayImageStorageForPresentation,
+    EnhancedCTImageStorage,
+    ExplicitVRLittleEndian,
+    ImplicitVRLittleEndian,
+    RLELossless,
+)
 
-UPLOAD_LIMIT = 32 * 1024 * 1024
-EXPANDED_LIMIT = 64 * 1024 * 1024
-INSTANCE_LIMIT = 16 * 1024 * 1024
-FILE_LIMIT = 256
+MIB = 1024**2
+UPLOAD_LIMIT = 1024 * MIB
+CHUNK_SIZE = 4 * MIB
+EXPANDED_LIMIT = 1024 * MIB
+INSTANCE_LIMIT = 64 * MIB
+FILE_LIMIT = 2048
+FRAME_LIMIT = 2048
+PROFILES = {
+    CTImageStorage: "CT",
+    EnhancedCTImageStorage: "CT",
+    ComputedRadiographyImageStorage: "CR",
+    DigitalXRayImageStorageForPresentation: "DX",
+    DigitalIntraOralXRayImageStorageForPresentation: "IO",
+}
 UID = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))+\Z")
 
 
@@ -25,7 +46,10 @@ class InvalidDicom(Exception):
 
 @dataclass
 class Validated:
-    data: bytes
+    size: int
+    frames: int
+    decoded_size: int
+    modality: str
     study_uid: str
     series_uid: str
     sop_uid: str
@@ -51,36 +75,72 @@ def validate(data: bytes, patient_id: str) -> Validated:
                 raise InvalidDicom("PATIENT_MISMATCH")
             if str(ds.file_meta.MediaStorageSOPInstanceUID) != uids[2]:
                 raise InvalidDicom("INVALID_UID")
-            # A deliberately small initial compatibility envelope, not a diagnostic validator.
+            syntax = ds.file_meta.TransferSyntaxUID
+            frames = int(ds.get("NumberOfFrames", 1))
             if (
-                ds.file_meta.TransferSyntaxUID not in {ExplicitVRLittleEndian, ImplicitVRLittleEndian}
-                or ds.SOPClassUID != CTImageStorage
+                syntax not in {ExplicitVRLittleEndian, ImplicitVRLittleEndian, RLELossless}
+                or ds.SOPClassUID not in PROFILES
+                or ds.Modality != PROFILES[ds.SOPClassUID]
                 or ds.file_meta.MediaStorageSOPClassUID != ds.SOPClassUID
-                or int(ds.get("NumberOfFrames", 1)) != 1
+                or not 1 <= frames <= FRAME_LIMIT
                 or int(ds.SamplesPerPixel) != 1
                 or int(ds.BitsAllocated) not in {8, 16}
+                or not 1 <= ds.BitsStored <= ds.BitsAllocated
+                or ds.HighBit != ds.BitsStored - 1
+                or ds.PixelRepresentation not in (0, 1)
                 or ds.PhotometricInterpretation not in {"MONOCHROME1", "MONOCHROME2"}
             ):
                 raise InvalidDicom("UNSUPPORTED_DICOM")
+            if ds.SOPClassUID == EnhancedCTImageStorage:
+                if (
+                    "NumberOfFrames" not in ds
+                    or len(ds.SharedFunctionalGroupsSequence) != 1
+                    or len(ds.PerFrameFunctionalGroupsSequence) != frames
+                ):
+                    raise InvalidDicom("INVALID_FRAMES")
+            elif frames != 1:
+                raise InvalidDicom("INVALID_FRAMES")
             rows, cols = int(ds.Rows), int(ds.Columns)
-            expected = rows * cols * int(ds.BitsAllocated) // 8
-            if not (0 < rows <= 4096 and 0 < cols <= 4096) or expected > INSTANCE_LIMIT:
+            frame_size = rows * cols * int(ds.BitsAllocated) // 8
+            expected = frame_size * frames
+            if not (0 < rows <= 4096 and 0 < cols <= 4096) or frame_size > 24 * MIB or expected > 256 * MIB:
                 raise InvalidDicom("PIXEL_LIMIT")
-            if len(ds.PixelData) != expected + expected % 2:
+            if syntax == RLELossless:
+                if not ds["PixelData"].is_undefined_length:
+                    raise InvalidDicom("INVALID_PIXELS")
+                decoded = 0
+                for pixels, _ in get_decoder(RLELossless).iter_buffer(ds, decoding_plugin="pydicom"):
+                    decoded += 1
+                    if decoded > frames or len(pixels) != frame_size:
+                        raise InvalidDicom("INVALID_PIXELS")
+                if decoded != frames:
+                    raise InvalidDicom("INVALID_FRAMES")
+            elif ds["PixelData"].is_undefined_length or len(ds.PixelData) != expected + expected % 2:
                 raise InvalidDicom("INVALID_PIXELS")
-            return Validated(data, uids[0], uids[1], uids[2], hashlib.sha256(data).hexdigest())
+            return Validated(
+                len(data),
+                frames,
+                expected,
+                str(ds.Modality),
+                uids[0],
+                uids[1],
+                uids[2],
+                hashlib.sha256(data).hexdigest(),
+            )
     except InvalidDicom:
         raise
     except Exception:
         raise InvalidDicom("INVALID_DICOM") from None
 
 
-def read_upload(path: Path, kind: str, patient_id: str) -> list[Validated]:
+def originals(path: Path, kind: str) -> Iterator[bytes]:
     if path.stat().st_size > UPLOAD_LIMIT:
         raise InvalidDicom("UPLOAD_LIMIT")
     if kind == "dicom":
-        return [validate(path.read_bytes(), patient_id)]
-    result = []
+        if path.stat().st_size > INSTANCE_LIMIT:
+            raise InvalidDicom("UPLOAD_LIMIT")
+        yield path.read_bytes()
+        return
     try:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
@@ -96,6 +156,7 @@ def read_upload(path: Path, kind: str, patient_id: str) -> list[Validated]:
                     or "\\" in entry.filename
                     or ":" in entry.filename
                     or entry.is_dir()
+                    or entry.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
                     or entry.flag_bits & 1
                     or stat.S_ISLNK(mode)
                     or (stat.S_IFMT(mode) not in {0, stat.S_IFREG})
@@ -110,11 +171,24 @@ def read_upload(path: Path, kind: str, patient_id: str) -> list[Validated]:
                     data = source.read(INSTANCE_LIMIT + 1)
                 if len(data) != entry.file_size:
                     raise InvalidDicom("INVALID_ARCHIVE")
-                result.append(validate(data, patient_id))
+                yield data
+                del data
     except InvalidDicom:
         raise
     except Exception:
         raise InvalidDicom("INVALID_ARCHIVE") from None
+
+
+def read_upload(path: Path, kind: str, patient_id: str) -> list[Validated]:
+    result = []
+    decoded = 0
+    for data in originals(path, kind):
+        item = validate(data, patient_id)
+        decoded += item.decoded_size
+        if decoded > EXPANDED_LIMIT:
+            raise InvalidDicom("PIXEL_LIMIT")
+        result.append(item)
+        del data
     if len({item.study_uid for item in result}) != 1:
         raise InvalidDicom("MIXED_STUDIES")
     if len({item.sop_uid for item in result}) != len(result):

@@ -9,6 +9,7 @@
 - [Backend, локальная БД, создание аккаунтов и тесты](services/api/README.md).
 - [Frontend](apps/web/README.md): из apps/web выполнить npm ci и npm run dev, открыть http://127.0.0.1:5173. Backend нужен для входа; static UI-demo отдельно на /demo.
 - [Защищённый локальный импорт и просмотр](familydent_imaging_codex/docs/PROTECTED_IMAGING.md).
+- [Форматы DICOM, дозагрузка и результаты испытаний](familydent_imaging_codex/docs/DICOM_CAPACITY.md).
 - [Изолированный imaging spike](experiments/imaging/README.md): только синтетические геометрические CT, loopback8090.
 
 ## Правила и документы

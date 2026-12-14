@@ -13,8 +13,8 @@ export class ApiError extends Error {
 export async function api<T>(path: string, options: { method?: string; body?: unknown; csrf?: string; signal?: AbortSignal } = {}): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method: options.method ?? 'GET', credentials: 'same-origin', signal: options.signal,
-    headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.csrf ? { 'X-CSRF-Token': options.csrf } : {}) },
-    body: options.body ? JSON.stringify(options.body) : undefined,
+    headers: { ...(options.body ? { 'Content-Type': options.body instanceof Blob ? 'application/octet-stream' : 'application/json' } : {}), ...(options.csrf ? { 'X-CSRF-Token': options.csrf } : {}) },
+    body: options.body instanceof Blob ? options.body : options.body ? JSON.stringify(options.body) : undefined,
   });
   if (!response.ok) {
     let code = 'SERVICE_UNAVAILABLE';

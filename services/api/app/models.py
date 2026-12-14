@@ -71,7 +71,7 @@ class Assignment(Entity, Base):
 class DicomImportJob(Entity, Base):
     __tablename__ = "dicom_import_jobs"
     __table_args__ = (
-        CheckConstraint("state IN ('QUEUED','REVIEW','FAILED','PUBLISHED')", name="import_state"),
+        CheckConstraint("state IN ('QUEUED','REVIEW','FAILED','PUBLISHED','UPLOADING')", name="import_state"),
         CheckConstraint("kind IN ('dicom','zip')", name="import_kind"),
     )
     study_id: Mapped[UUID] = mapped_column(ForeignKey("studies.id"), index=True)
@@ -82,12 +82,22 @@ class DicomImportJob(Entity, Base):
     error_code: Mapped[str | None] = mapped_column(String(40))
     study_uid: Mapped[str | None] = mapped_column(String(64))
     zip_sha256: Mapped[str | None] = mapped_column(String(64))
+    upload_size: Mapped[int | None] = mapped_column(Integer)
+    chunk_hashes: Mapped[str | None] = mapped_column(Text)
+    next_chunk: Mapped[int] = mapped_column(Integer, server_default="0")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_chunk_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     zip_size: Mapped[int | None] = mapped_column(Integer)
 
 
 class DicomInstance(Entity, Base):
     __tablename__ = "dicom_instances"
-    __table_args__ = (CheckConstraint("size > 0", name="instance_size"),)
+    __table_args__ = (
+        CheckConstraint("size > 0", name="instance_size"),
+        CheckConstraint("frames BETWEEN 1 AND 2048", name="instance_frames"),
+    )
+    frames: Mapped[int] = mapped_column(Integer, server_default="1")
     job_id: Mapped[UUID] = mapped_column(ForeignKey("dicom_import_jobs.id"), index=True)
     study_id: Mapped[UUID] = mapped_column(ForeignKey("studies.id"), index=True)
     series_uid: Mapped[str] = mapped_column(String(64), index=True)
