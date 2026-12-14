@@ -10,7 +10,8 @@ export function TotpQr({ uri }: { uri: string }) {
     if (!element) return;
     setFailed(false);
     void QRCode.toCanvas(element, uri, {
-      width: 240, margin: 4, errorCorrectionLevel: 'M',
+      // Draw each QR module at an integer pixel size for reliable scanning.
+      scale: 4, margin: 4, errorCorrectionLevel: 'M',
       color: { dark: '#000000', light: '#ffffff' },
     }).catch(() => { if (active) setFailed(true); });
     return () => {

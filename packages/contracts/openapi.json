@@ -88,9 +88,15 @@
         "type": "object"
       },
       "ConfirmImport": {
+        "additionalProperties": false,
         "properties": {
           "confirmed": {
             "title": "Confirmed",
+            "type": "boolean"
+          },
+          "manual_patient_confirmed": {
+            "default": false,
+            "title": "Manual Patient Confirmed",
             "type": "boolean"
           }
         },

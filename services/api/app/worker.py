@@ -94,32 +94,68 @@ def normalized_name(value: str) -> str:
     return " ".join(value.replace("^", " ").split()).casefold()
 
 
-def check_patient(db: Session, patient: Patient, items: list[Validated]):
+def check_patient(db: Session, patient: Patient, items: list[Validated]) -> list[str]:
     external = items[0].patient_id
-    if patient.birth_date:
-        for item in items:
-            if (
-                not normalized_name(item.patient_name)
-                or normalized_name(item.patient_name) != normalized_name(patient.display_name)
-                or item.birth_date != patient.birth_date.strftime("%Y%m%d")
-            ):
-                raise InvalidDicom("PATIENT_MISMATCH")
-    elif not patient.dicom_patient_id:
+    names = {normalized_name(item.patient_name) for item in items}
+    births = {item.birth_date for item in items}
+    # Consistency inside the archive is mandatory, including missing values.
+    if len(names) != 1 or len(births) != 1:
         raise InvalidDicom("PATIENT_MISMATCH")
-    if db.scalar(select(Patient.id).where(Patient.id != patient.id, Patient.dicom_patient_id == external)):
-        raise InvalidDicom("PATIENT_MISMATCH")
-    # Do not let two outstanding first studies propose incompatible bindings.
-    conflict = db.scalar(
-        select(DicomImportJob.id)
-        .join(Study)
-        .where(
-            DicomImportJob.state == "REVIEW",
-            ((Study.patient_id == patient.id) & (DicomImportJob.dicom_patient_id != external))
-            | ((Study.patient_id != patient.id) & (DicomImportJob.dicom_patient_id == external)),
-        )
+    if external:
+        if db.scalar(
+            select(Patient.id).where(Patient.id != patient.id, Patient.dicom_patient_id == external)
+        ):
+            raise InvalidDicom("PATIENT_MISMATCH")
+        # A first review reserves its ID until staff decide. Missing IDs reserve nothing.
+        if db.scalar(
+            select(DicomImportJob.id)
+            .join(Study)
+            .where(
+                DicomImportJob.state == "REVIEW",
+                ((Study.patient_id == patient.id) & (DicomImportJob.dicom_patient_id != external))
+                | ((Study.patient_id != patient.id) & (DicomImportJob.dicom_patient_id == external)),
+            )
+        ):
+            raise InvalidDicom("PATIENT_MISMATCH")
+
+    reasons = []
+    if not external:
+        reasons.append("ID_MISSING")
+    if any(item.identity_removed for item in items):
+        reasons.append("DEIDENTIFIED")
+    # Legacy profiles without a birth date used an exact, pre-bound ID.
+    if not patient.birth_date and external and external == patient.dicom_patient_id:
+        return reasons
+    name = names.pop()
+    birth = births.pop()
+    if not name:
+        reasons.append("NAME_MISSING")
+    elif name != normalized_name(patient.display_name):
+        reasons.append("NAME_DIFFERENT")
+    if not birth or not patient.birth_date:
+        reasons.append("BIRTH_MISSING")
+    elif birth != patient.birth_date.strftime("%Y%m%d"):
+        reasons.append("BIRTH_DIFFERENT")
+    return reasons
+
+
+def check_archive_identity(client: httpx.Client, item: Validated) -> None:
+    # Rejection releases the local reservation, but Orthanc retains the originals.
+    # A second PatientID under one Study UID makes WADO retrieval ambiguous.
+    response = client.post(
+        "/tools/find",
+        json={"Level": "Study", "Query": {"StudyInstanceUID": item.study_uid}, "Expand": True, "Limit": 2},
     )
-    if conflict:
-        raise InvalidDicom("PATIENT_MISMATCH")
+    response.raise_for_status()
+    matches = response.json()
+    if not isinstance(matches, list):
+        raise InvalidDicom("ARCHIVE_FAILED")
+    if len(matches) > 1:
+        raise InvalidDicom("ARCHIVE_IDENTITY_CONFLICT")
+    if matches:
+        tags = matches[0]["PatientMainDicomTags"]
+        if (tags.get("PatientID") or None) != item.patient_id:
+            raise InvalidDicom("ARCHIVE_IDENTITY_CONFLICT")
 
 
 def process_job(engine, settings: Settings, job_id: UUID):
@@ -146,7 +182,7 @@ def process_job(engine, settings: Settings, job_id: UUID):
                         if hashlib.sha256(upload_stream.read(CHUNK_SIZE)).hexdigest() != digest:
                             raise InvalidDicom("UPLOAD_CHANGED")
             items = read_upload(source, job.kind, patient.dicom_patient_id)
-            check_patient(db, patient, items)
+            warnings = check_patient(db, patient, items)
             modalities = {"CBCT": {"CT"}, "OPG": {"DX", "CR"}}.get(study.modality, {study.modality})
             if any(item.modality not in modalities for item in items):
                 raise InvalidDicom("MODALITY_MISMATCH")
@@ -169,6 +205,7 @@ def process_job(engine, settings: Settings, job_id: UUID):
             ) as client:
                 zip_path = directory / "originals.bin"
                 zip_path.unlink(missing_ok=True)  # Only uncommitted generated output of this queued job
+                check_archive_identity(client, items[0])
                 check_capacity(client, items, job.id, directory)
                 for item, stream in zip(items, originals(source, job.kind), strict=True):
                     if stream_digest(stream) != item.sha256:
@@ -212,6 +249,7 @@ def process_job(engine, settings: Settings, job_id: UUID):
             archive_digest, archive_size = checksum(zip_path), zip_path.stat().st_size
             db.add_all(created)
             # Reserve this UID while awaiting explicit staff review; prevents cross-study races.
+            job.patient_warnings = warnings
             job.dicom_patient_id = items[0].patient_id
             job.retry_at = None
             study.dicom_uid = uid

@@ -2,6 +2,7 @@ from datetime import date, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    ARRAY,
     Boolean,
     CheckConstraint,
     Date,
@@ -107,6 +108,7 @@ class DicomImportJob(Entity, Base):
     error_code: Mapped[str | None] = mapped_column(String(40))
     study_uid: Mapped[str | None] = mapped_column(String(64))
     dicom_patient_id: Mapped[str | None] = mapped_column(String(80))
+    patient_warnings: Mapped[list[str]] = mapped_column(ARRAY(String(32)), server_default="{}")
     zip_sha256: Mapped[str | None] = mapped_column(String(64))
     upload_size: Mapped[int | None] = mapped_column(Integer)
     chunk_hashes: Mapped[str | None] = mapped_column(Text)

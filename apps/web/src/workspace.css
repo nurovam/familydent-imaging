@@ -110,6 +110,9 @@ html, body { overflow-x: clip; }
 .import-status.is-error .import-status-title { color: var(--danger); }
 .import-status > p { margin-top: var(--space-xs); font-size: 12px; color: var(--muted); }
 .dicom-uid { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11px; }
+.patient-review { padding: var(--space-md); background: var(--bg); border-left: 3px solid var(--danger); border-radius: 6px; font-size: 13px; line-height: 1.5; }
+.patient-review strong { color: var(--danger); }
+.patient-review p { margin: var(--space-xs) 0 0; }
 .review-confirm { display: flex; align-items: flex-start; gap: var(--space-sm); font-size: 12px; line-height: 1.65; }
 .review-confirm input { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--trust); }
 @media (hover: hover) {

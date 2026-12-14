@@ -79,13 +79,27 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Generate only geometric synthetic DICOM; no clinical input")
     parser.add_argument("--patient-id", default="SYN-PROFILE-001")
+    parser.add_argument("--manual-review", action="store_true", help="Omit identity tags for manual review")
     args = parser.parse_args()
     if not args.patient_id.startswith("SYN-"):
         raise SystemExit("Synthetic IDs must begin SYN-")
-    target = Path(__file__).resolve().parents[3] / "infra/local/synthetic-upload.zip"
+    filename = "synthetic-review.zip" if args.manual_review else "synthetic-upload.zip"
+    target = Path(__file__).resolve().parents[3] / "infra/local" / filename
     uid = "2.25." + str(uuid4().int)
     with zipfile.ZipFile(target, "w") as archive:
         for n in range(1, 9):
-            archive.writestr(f"slice-{n}.dcm", fixture(n, args.patient_id, uid))
+            data = fixture(n, args.patient_id, uid)
+            if args.manual_review:
+                from pydicom import dcmread
+
+                ds = dcmread(BytesIO(data))
+                del ds.PatientID
+                del ds.PatientName
+                del ds.PatientBirthDate
+                ds.PatientIdentityRemoved = "YES"
+                out = BytesIO()
+                ds.save_as(out, enforce_file_format=True)
+                data = out.getvalue()
+            archive.writestr(f"slice-{n}.dcm", data)
     target.chmod(0o600)
-    print("Generated infra/local/synthetic-upload.zip, 8 geometric CT slices; not for diagnosis")
+    print(f"Generated infra/local/{filename}, 8 geometric CT slices; not for diagnosis")
