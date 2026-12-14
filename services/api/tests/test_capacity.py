@@ -554,3 +554,91 @@ def test_unpublished_metadata_cannot_bypass_json_filter(imaging, monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", upstream)
     url = f"/api/imaging/dicom-web/studies/{e['uid']}/metadata"
     assert e["client"].get(url, headers={"Accept": "application/dicom+xml"}).status_code == 502
+
+
+def test_single_file_manifest_limit(imaging):
+    c = imaging["client"]
+    url = f"/api/staff/studies/{imaging['sid']}/uploads"
+    data = {"size": 512 * 1024**2, "kind": "dicom", "hashes": ["0" * 64] * 128}
+    assert (
+        c.post(
+            url, json={**data, "size": data["size"] + 1, "hashes": data["hashes"] + ["0" * 64]}
+        ).status_code
+        == 413
+    )
+    assert c.post(url, json=data).status_code == 201
+
+
+def test_single_large_enhanced_ct(imaging, tmp_path):
+    """Exercise one >260 MiB instance in the limited child, not a series of small slices."""
+    import os
+    import subprocess
+    import sys
+    from zipfile import ZIP_DEFLATED
+
+    from app.dicom_validation import CHUNK_SIZE
+
+    e = imaging
+    c = e["client"]
+    ds = enhanced(e["data"][0])
+    ds.Rows = ds.Columns = 1024
+    ds.NumberOfFrames = 131
+    groups = []
+    for z in range(131):
+        group = Dataset()
+        pos = Dataset()
+        pos.ImagePositionPatient = [0, 0, z * 2]
+        group.PlanePositionSequence = [pos]
+        groups.append(group)
+    ds.PerFrameFunctionalGroupsSequence = groups
+    # Append native pixels a frame at a time to keep the test process small.
+    del ds.PixelData
+    size = 131 * 2 * 1024**2
+    prefix = encode(ds) + b"\xe0\x7f\x10\x00OW\x00\x00" + size.to_bytes(4, "little")
+    path = tmp_path / "generated.zip"
+    digest = hashlib.sha256(prefix)
+    from random import Random
+
+    rng = Random(42)
+    with (
+        ZipFile(path, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive,
+        archive.open("volume.dcm", "w") as out,
+    ):
+        out.write(prefix)
+        for _ in range(131):
+            frame = rng.randbytes(1024**2) * 2
+            digest.update(frame)
+            out.write(frame)
+    root = f"/api/staff/studies/{e['sid']}"
+    with path.open("rb") as stream:
+        hashes = [hashlib.sha256(chunk).hexdigest() for chunk in iter(lambda: stream.read(CHUNK_SIZE), b"")]
+        job = c.post(
+            root + "/uploads", json={"kind": "zip", "size": path.stat().st_size, "hashes": hashes}
+        ).json()["id"]
+        stream.seek(0)
+        for i in range(len(hashes)):
+            assert (
+                c.put(f"{root}/uploads/{job}/chunks/{i}", content=stream.read(CHUNK_SIZE)).status_code == 200
+            )
+    subprocess.run(
+        [sys.executable, "-m", "app.worker", "--once"],
+        check=True,
+        timeout=180,
+        env={**os.environ, "DATABASE_URL": os.environ["TEST_DATABASE_URL"], "IMAGING_ROOT": str(tmp_path)},
+    )
+    status = c.get(root + "/imports").json()[0]
+    assert status["state"] == "REVIEW", (status["error_code"], status["state"])
+    assert status["frames"] == 131 and status["instances"] == 1
+    publish(e, job)
+    login(e)
+    url = f"/api/imaging/dicom-web/studies/{ds.StudyInstanceUID}/series/{ds.SeriesInstanceUID}/instances/{ds.SOPInstanceUID}/frames/131"
+    response = c.get(
+        url, headers={"Accept": 'multipart/related; type="application/octet-stream"; transfer-syntax=*'}
+    )
+    assert response.status_code == 200 and frame in response.content
+    images = c.get(f"/api/doctor/studies/{e['sid']}/imaging").json()
+    tail = c.get(images["instances"][0]["url"], headers={"Range": "bytes=-256"})
+    assert tail.status_code == 206 and tail.content == frame[-256:]
+    with ZipFile(tmp_path / job / "originals.bin") as archive:
+        with archive.open(archive.namelist()[0]) as src:
+            assert hashlib.file_digest(src, "sha256").digest() == digest.digest()
