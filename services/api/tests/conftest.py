@@ -37,7 +37,7 @@ def engines():
 
 
 @pytest.fixture
-def env(engines):
+def env(engines, monkeypatch):
     admin, engine = engines
     with admin.begin() as connection:
         names = ",".join('"' + t.name + '"' for t in Base.metadata.sorted_tables)
@@ -49,7 +49,9 @@ def env(engines):
         auth_key=os.environ["AUTH_KEY"],
         public_origin="http://testserver",
         development=True,
+        orthanc_url=os.getenv("TEST_ORTHANC_URL", Settings.orthanc_url),
     )
+    monkeypatch.setenv("ORTHANC_URL", settings.orthanc_url)
     app = create_app(settings, now=lambda: clock[0])
     password = "Synthetic-test-password-42!"
     ids = {}

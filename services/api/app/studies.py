@@ -10,6 +10,7 @@ from .notifications import enqueue
 from .policy import authorize_study, doctor_scope
 from .schemas import (
     AssignmentInput,
+    DirectorySearch,
     PatientContacts,
     PatientDetails,
     PatientInput,
@@ -246,8 +247,34 @@ def staff_studies(
         if not db.get(Patient, patient_id):
             raise HTTPException(404, "PATIENT_UNAVAILABLE")
         query = query.where(Study.patient_id == patient_id)
-    rows = db.execute(query.order_by(Study.created_at.desc(), Study.id).limit(limit).offset(offset)).all()
     audit(db, request, "study.staff_list", actor=ctx.user.id, patient=patient_id)
+    return staff_page(db, query, limit, offset)
+
+
+@router.post("/api/staff/studies/search", response_model=StudyPage)
+def search_studies(
+    request: Request,
+    data: DirectorySearch,
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    ctx: Context = Depends(mutation),
+    db: Session = Depends(database, scope="function"),
+):
+    require_role(ctx, "imaging_staff")
+    query = select(Study, Patient).join(Patient)
+    if data.q:
+        query = query.where(
+            Patient.display_name.icontains(data.q, autoescape=True)
+            | Patient.local_identifier.icontains(data.q, autoescape=True)
+            | Study.title.icontains(data.q, autoescape=True)
+            | Study.modality.icontains(data.q, autoescape=True)
+        )
+    audit(db, request, "study.staff_list", actor=ctx.user.id)
+    return staff_page(db, query, limit, offset)
+
+
+def staff_page(db: Session, query, limit: int, offset: int):
+    rows = db.execute(query.order_by(Study.created_at.desc(), Study.id).limit(limit).offset(offset)).all()
     return {
         "items": [summary(study, patient) for study, patient in rows],
         "total": db.scalar(select(func.count()).select_from(query.subquery())),

@@ -1,16 +1,28 @@
+import hmac
 import secrets
 from datetime import timedelta
 
 import pyotp
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .common import Context, audit, authenticated, database, deny, lock_account, mutation, throttle
+from .common import (
+    Context,
+    account_mutation,
+    audit,
+    authenticated,
+    database,
+    deny,
+    lock_account,
+    mutation,
+    revoke_logins,
+    throttle,
+)
 from .models import AuthChallenge, AuthSession, User
 from .schemas import AccountResponse
-from .security import decrypt_secret, digest, encrypt_secret, verify_password
+from .security import decrypt_secret, digest, encrypt_secret, hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
@@ -24,6 +36,32 @@ class PasswordInput(BaseModel):
 class CodeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class ChangePassword(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+    new_password: SecretStr = Field(min_length=12, max_length=128)
+
+
+class RecoveryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recovery_code: SecretStr = Field(min_length=1, max_length=64)
+
+
+class ResetFactor(CodeInput):
+    identity_verified: StrictBool
+
+
+def consume_totp(request: Request, encrypted: str, supplied: str, last: int) -> int | None:
+    now = request.app.state.now()
+    totp = pyotp.TOTP(decrypt_secret(encrypted, request.app.state.settings))
+    counter = totp.timecode(now)
+    matches = [
+        counter + offset for offset in (-1, 0, 1) if pyotp.utils.strings_equal(totp.at(now, offset), supplied)
+    ]
+    code = max(matches, default=-1)
+    return code if code > last else None
 
 
 def set_cookie(response: Response, request: Request, key: str, token: str, seconds: int):
@@ -65,7 +103,7 @@ def password_login(
     email = data.email.strip().lower()
     account_limit = throttle(db, request, "password-account", email, 5)
     throttle(db, request, "password-ip", request.client.host if request.client else "unknown", 30)
-    user = db.scalar(select(User).where(User.email == email))
+    user = db.scalar(select(User).where(User.email == email).with_for_update(key_share=True))
     valid = verify_password(data.password.get_secret_value(), user.password_hash if user else None)
     if not valid or not user or not user.active:
         deny(db, request)
@@ -73,8 +111,12 @@ def password_login(
     previous = db.get(AuthChallenge, digest(request.cookies.get("fd_challenge", ""), settings, "challenge"))
     if previous:
         previous.consumed_at = request.app.state.now()
+        previous.pending_secret = None
     token = secrets.token_urlsafe(32)
-    pending = encrypt_secret(pyotp.random_base32(), settings) if not user.totp_secret else None
+    recovering = user.recovery_until is not None
+    pending = (
+        encrypt_secret(pyotp.random_base32(), settings) if not user.totp_secret and not recovering else None
+    )
     db.add(
         AuthChallenge(
             token_hash=digest(token, settings, "challenge"),
@@ -87,7 +129,56 @@ def password_login(
     audit(db, request, "auth.password_verified", actor=user.id)
     db.commit()
     set_cookie(response, request, "fd_challenge", token, 300)
-    return {"next": "enroll_totp" if pending else "verify_totp"}
+    return {"next": "recovery" if recovering else "enroll_totp" if pending else "verify_totp"}
+
+
+@router.post("/password/change", status_code=204)
+def change_password(
+    data: ChangePassword,
+    request: Request,
+    response: Response,
+    ctx: Context = Depends(account_mutation),
+    db: Session = Depends(database, scope="function"),
+):
+    user = ctx.user
+    attempts = throttle(db, request, "password-change", str(user.id), 5)
+    current, new = data.current_password.get_secret_value(), data.new_password.get_secret_value()
+    if not verify_password(current, user.password_hash):
+        deny(db, request, "PASSWORD_INVALID", 403, actor=user.id, action="auth.password_change_failed")
+    if current == new or not new.strip():
+        raise HTTPException(422, "PASSWORD_UNCHANGED")
+    attempts.attempts = 0
+    user.password_hash = hash_password(new)
+    revoke_logins(db, request, user.id)
+    audit(db, request, "auth.password_changed", actor=user.id)
+    for key in ("fd_session", "fd_challenge"):
+        response.delete_cookie(
+            key, secure=not request.app.state.settings.development, httponly=True, samesite="strict"
+        )
+
+
+@router.post("/totp/recover", status_code=204)
+def recover_factor(data: RecoveryInput, request: Request, db: Session = Depends(database, scope="function")):
+    challenge = get_challenge(request, db)
+    user = db.get(User, challenge.user_id)
+    if not user or not user.active or not user.recovery_until or challenge.pending_secret:
+        deny(db, request)
+    attempts = throttle(db, request, "totp-recovery", str(user.id), 5)
+    settings = request.app.state.settings
+    supplied = digest(data.recovery_code.get_secret_value().strip(), settings, "recovery")
+    if (
+        not user.recovery_hash
+        or user.recovery_until <= request.app.state.now()
+        or not hmac.compare_digest(supplied, user.recovery_hash)
+    ):
+        challenge.attempts += 1
+        deny(db, request, "RECOVERY_INVALID", actor=user.id, action="auth.recovery_failed")
+    attempts.attempts = 0
+    user.recovery_hash = None
+    # Keep the recovery gate closed to all other browsers, even after expiry.
+    challenge.expires_at = min(challenge.expires_at, user.recovery_until)
+    challenge.pending_secret = encrypt_secret(pyotp.random_base32(), settings)
+    audit(db, request, "auth.recovery_verified", actor=user.id)
 
 
 @router.post("/totp/enroll")
@@ -121,20 +212,16 @@ def verify_totp(
     if not encrypted:
         deny(db, request)
     now = request.app.state.now()
-    totp = pyotp.TOTP(decrypt_secret(encrypted, request.app.state.settings))
-    counter = totp.timecode(now)
-    matches = [
-        counter + offset
-        for offset in (-1, 0, 1)
-        if pyotp.utils.strings_equal(totp.at(now, offset), data.code)
-    ]
-    code = max(matches, default=-1)
-    if code <= user.last_totp_counter:
+    code = consume_totp(request, encrypted, data.code, user.last_totp_counter)
+    if code is None:
         challenge.attempts += 1
         deny(db, request, actor=user.id, action="auth.totp_failed")
     account_limit.attempts = 0
     user.last_totp_counter = code
     user.totp_secret = encrypted
+    if user.recovery_until is not None:
+        user.recovery_until = None
+        audit(db, request, "auth.totp_recovered", actor=user.id)
     challenge.consumed_at = now
     challenge.pending_secret = None
     old = db.get(

@@ -1,3 +1,5 @@
+import { ChangePassword, ResetTotp, type ManagedAccount } from './AccountSecurity';
+import { PageNav, RegisterSearch, useRegister } from './Register';
 import { BirthField, ContactFields, birthDate, contactData, doctorName, referralFor } from './PatientFields';
 import { Identity, PatientDirectory, PatientProfile, type PatientDetails } from './PatientProfiles';
 import { StudyContext } from './StudyContext';
@@ -8,7 +10,8 @@ import { useCallback, useEffect, useState, useRef, type FormEvent, type ReactNod
 import './workspace.css';
 import { ApiError, api, errorText, type Account, type Clinic, type Doctor, type Page, type ServerStudy } from './api';
 
-export function Workspace({ account, onSessionEnd }: { account: Account; onSessionEnd: () => void }) {
+export function Workspace({ account, onSessionEnd }: { account: Account; onSessionEnd: (message?: string) => void }) {
+  const [changing, setChanging] = useState(false);
   const [menu, setMenu] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState('');
@@ -25,9 +28,13 @@ export function Workspace({ account, onSessionEnd }: { account: Account; onSessi
   }
   const roleName = account.role === 'doctor' ? 'Кабинет врача' : account.role === 'imaging_staff' ? 'Кабинет сотрудника' : 'Управление аккаунтами';
   return <div className="app clinical-workspace"><aside className={`sidebar ${menu ? 'mobile-open' : ''}`}><a className="brand" href="/"><img src="/assets/logo.svg" alt="Family diagnostic" /></a><div className="brand-sub">Цифровая диагностика</div><div className="side-label">Рабочее пространство</div><nav className="side-nav" aria-label="Основная навигация"><a className="active" href="/" aria-current="page"><UiIcon name={account.role === 'platform_admin' ? 'users' : 'studies'} /><span>{account.role === 'platform_admin' ? 'Команда и доступы' : 'Исследования'}</span></a></nav><div className="sidebar-foot"><div className="side-user"><span className="avatar" aria-hidden="true">{initials(account.display_name)}</span><div><strong>{account.display_name}</strong><span>{roleName}</span></div></div></div></aside>
-    <div className="workspace"><header className="topbar"><div className="row"><button className="icon-btn mobile-menu" onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="Открыть меню"><UiIcon name="menu" /></button><div className="breadcrumb">Портал диагностики <span> / {roleName}</span></div></div><button className="btn logout-button" type="button" disabled={loggingOut} aria-busy={loggingOut} onClick={logout}><UiIcon name="logout" />{loggingOut ? 'Выходим…' : 'Выйти'}</button></header>
+    <div className="workspace"><header className="topbar"><div className="row"><button className="icon-btn mobile-menu" onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label="Открыть меню"><UiIcon name="menu" /></button><div className="breadcrumb">Портал диагностики <span> / {roleName}</span></div></div><div className="workbench-actions session-actions">
+      <button className="btn" onClick={() => setChanging(true)}>Сменить пароль</button>
+      <button className="btn logout-button" type="button" disabled={loggingOut} aria-busy={loggingOut} onClick={logout}><UiIcon name="logout" />{loggingOut ? 'Выходим…' : 'Выйти'}</button>
+    </div></header>
+    {changing && <ChangePassword csrf={account.csrf_token} close={() => setChanging(false)} endSession={onSessionEnd} />}
       <main className="content"><p className="environment-note">Тестовый режим · Только синтетические данные</p>{error && <p className="error" role="alert">{error}</p>}
-        {account.role === 'doctor' ? <DoctorStudies report={report} /> : account.role === 'imaging_staff' ? <Staff account={account} report={report} /> : <Admin account={account} report={report} />}
+        {account.role === 'doctor' ? <DoctorStudies report={report} /> : account.role === 'imaging_staff' ? <Staff account={account} report={report} /> : <Admin endSession={onSessionEnd} account={account} report={report} />}
         <footer className="page-footer"><span>© FamilyDent · Цифровая диагностика</span><span className="access-note"><UiIcon name="shield" />Персональный доступ</span></footer>
       </main></div></div>;
 }
@@ -83,7 +90,8 @@ function Field({ name, label, type = 'text', maxLength = 160 }: { name: string; 
 
 function Staff({ account, report }: { account: Account; report: Report }) {
   const [task, changeTask] = useState<'directory' | 'profile' | 'contacts' | 'patient' | 'study' | 'account' | null>(null);
-  const [rows, setRows] = useState<ServerStudy[]>([]);
+  const { page, query, search, setOffset, refresh, failed } = useRegister<ServerStudy>('/staff/studies/search', account.csrf_token, report);
+  const rows = page?.items ?? [];
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [selected, setSelected] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<ServerStudy | null>(null);
@@ -103,11 +111,25 @@ function Staff({ account, report }: { account: Account; report: Report }) {
     changeTask(next);
   }
   const csrf = account.csrf_token;
-  const reload = useCallback(async () => {
-    const [page, people] = await Promise.all([api<Page<ServerStudy>>('/staff/studies'), api<Doctor[]>('/staff/doctors')]);
-    setRows(page.items); setDoctors(people); setContextVersion(v => v + 1);
+  const loadDoctors = useCallback(async () => {
+    const people: Doctor[] = [];
+    for (;;) {
+      const batch = await api<Doctor[]>(`/staff/doctors?limit=100&offset=${people.length}`);
+      people.push(...batch);
+      if (batch.length < 100) break;
+    }
+    setDoctors(people);
   }, []);
-  useEffect(() => { reload().catch(report); }, [reload, report]);
+  const reload = useCallback(async () => {
+    refresh();
+    setContextVersion(v => v + 1);
+    await loadDoctors();
+  }, [refresh, loadDoctors]);
+  useEffect(() => { loadDoctors().catch(report); }, [loadDoctors, report]);
+  function clearSelection() {
+    opening.current++;
+    setSelectedRecord(null);
+  }
   async function open(id: string, record?: ServerStudy) { setSelectedRecord(record ?? rows.find(s => s.id === id) ?? (selectedRecord?.id === id ? selectedRecord : null)); const version = ++opening.current; setSelected(''); setGrants([]); try { const result = await api<{ id: string; doctor: string; revoked: boolean }[]>(`/staff/studies/${id}/assignments`); if (version === opening.current) { setGrants(result); setSelected(id); } } catch (e) { report(e); } }
   return <><header className="page-head"><div><h1>Исследования</h1><p>Регистрация, импорт снимков и назначения врачам.</p></div>
     <div className="workbench-actions page-actions" aria-label="Действия с исследованиями">
@@ -115,7 +137,15 @@ function Staff({ account, report }: { account: Account; report: Report }) {
       <button className="btn" onClick={() => setTask('directory')}><UiIcon name="users" />Пациенты</button>
       <button className="btn" onClick={() => setTask('account')}>Добавить врача</button>
     </div></header>
-    <div className="cabinet-grid"><div className="workbench-list cabinet-main"><section className="panel study-register"><div className="panel-head"><h2>Последние исследования</h2><button className="btn" onClick={() => { setSelectedRecord(null); reload().catch(report); }}><UiIcon name="refresh" />Обновить</button></div><StudyTable studies={rows} selectedId={selectedRecord?.id} onOpen={id => void open(id)} />{rows.length === 0 && <p className="empty">Исследований пока нет. Зарегистрируйте первое исследование.</p>}</section></div><StudyContext selection={importing ?? selectedRecord} version={contextVersion} onOpen={study => void open(study.id, study)} report={report} /></div>
+    <div className="cabinet-grid"><div className="workbench-list cabinet-main"><section className="panel study-register"><div className="panel-head"><h2>Последние исследования</h2><button className="btn" onClick={() => { clearSelection(); reload().catch(report); }}><UiIcon name="refresh" />Обновить</button></div>
+      <RegisterSearch label="Поиск исследований" placeholder="ФИО, № анкеты, название или тип" query={query}
+        search={text => { clearSelection(); search(text); }} />
+      {!page && !failed && <p className="empty" role="status">Загрузка…</p>}
+      {page && (rows.length ? <>
+        <StudyTable studies={rows} selectedId={selectedRecord?.id} onOpen={id => void open(id)} />
+        <PageNav page={page} go={offset => { clearSelection(); setOffset(offset); }} />
+      </> : <p className="empty" role="status">{query.trim() ? 'Исследования не найдены' : 'Исследований пока нет. Зарегистрируйте первое исследование.'}</p>)}
+    </section></div><StudyContext selection={importing ?? selectedRecord} version={contextVersion} onOpen={study => void open(study.id, study)} report={report} /></div>
     {task === 'directory' && <PatientDirectory csrf={csrf} choose={showPatient} create={() => setTask('patient')} close={closeTask} />}
     {task === 'patient' && <TaskDialog title="Зарегистрировать пациента" onClose={closeTask}>
       <TaskForm title="Зарегистрировать пациента" submit={async (data, isActive) => {
@@ -181,14 +211,46 @@ function AccountForm({ account, report, onSaved }: { account: Account; report: R
   }}><p className="form-intro">Создавайте аккаунт только после проверки врача или сотрудника. При первом входе потребуется подключить TOTP.</p><Field name="name" label="ФИО" /><Field name="email" label="Email" type="email" maxLength={254} /><Field name="password" label="Начальный пароль (от 12 символов)" type="password" maxLength={128} /><label className="field">Роль<select name="role"><option value="doctor">Врач</option>{account.role === 'platform_admin' && <option value="imaging_staff">Сотрудник</option>}</select></label><label className="field">Клиника (обязательна для врача)<select name="clinic"><option value="">Без клиники</option>{clinics.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></TaskForm>;
 }
 
-function Admin({ account, report }: { account: Account; report: Report }) {
+function Admin({ account, report, endSession }: { account: Account; report: Report; endSession: () => void }) {
   const [task, setTask] = useState<'clinic' | 'account' | null>(null);
-  const [users, setUsers] = useState<{ id: string; display_name: string; role: string; active: boolean }[]>([]);
-  const reload = useCallback(async () => { setUsers(await api('/admin/users')); }, []);
-  useEffect(() => { reload().catch(report); }, [reload, report]);
+  const [target, setTarget] = useState<ManagedAccount | null>(null);
+  const csrf = account.csrf_token;
+  const { page, query, search, setOffset, refresh, failed } = useRegister<ManagedAccount>('/admin/users/search', csrf, report);
+  async function disable(user: ManagedAccount) {
+    if (!window.confirm(`Отключить аккаунт ${user.email} и отозвать его доступы?`)) return;
+    try {
+      await api(`/admin/users/${user.id}/disable`, { method: 'POST', csrf });
+      refresh();
+    } catch (e) { report(e); }
+  }
   return <><header className="page-head"><div><h1>Команда и доступы</h1><p>Персональные аккаунты и доступ к порталу.</p></div>
-    <div className="workbench-actions page-actions" aria-label="Управление командой"><button className="btn primary" onClick={() => setTask('account')}><UiIcon name="plus" />Добавить аккаунт</button><button className="btn" onClick={() => setTask('clinic')}>Добавить клинику</button><button className="btn" onClick={() => reload().catch(report)}><UiIcon name="refresh" />Обновить</button></div></header>
+    <div className="workbench-actions page-actions" aria-label="Управление командой"><button className="btn primary" onClick={() => setTask('account')}><UiIcon name="plus" />Добавить аккаунт</button><button className="btn" onClick={() => setTask('clinic')}>Добавить клинику</button><button className="btn" onClick={refresh}><UiIcon name="refresh" />Обновить</button></div></header>
     {task === 'clinic' && <TaskDialog title="Добавить клинику" onClose={() => setTask(null)}><TaskForm title="Добавить клинику" submit={async data => { await api('/admin/clinics', { method: 'POST', csrf: account.csrf_token, body: { name: data.get('name') } }); }}><Field name="name" label="Название клиники" /></TaskForm></TaskDialog>}
-    {task === 'account' && <TaskDialog title="Создать проверенный аккаунт" onClose={() => setTask(null)}><AccountForm account={account} report={report} onSaved={reload} /></TaskDialog>}
-    <section className="panel account-register" aria-label="Аккаунты"><div className="table-wrap"><table><thead><tr><th>Сотрудник</th><th>Роль</th><th>Доступ</th><th>Действие</th></tr></thead><tbody>{users.map(u => <tr key={u.id}><td><div className="patient-cell"><span className="avatar" aria-hidden="true">{initials(u.display_name)}</span><strong>{u.display_name}</strong></div></td><td data-label="Роль">{roleNames[u.role]}</td><td data-label="Доступ"><span className={`badge ${u.active ? 'good' : 'neutral'}`}>{u.active ? 'Активен' : 'Отключён'}</span></td><td data-label="Действие">{u.active && u.id !== account.id && <button className="btn" onClick={async () => { if (!window.confirm('Отключить аккаунт и отозвать его доступы?')) return; try { await api(`/admin/users/${u.id}/disable`, { method: 'POST', csrf: account.csrf_token }); await reload(); } catch (e) { report(e); } }}>Отключить</button>}</td></tr>)}</tbody></table></div></section></>;
+    {task === 'account' && <TaskDialog title="Создать проверенный аккаунт" onClose={() => setTask(null)}><AccountForm account={account} report={report} onSaved={async () => refresh()} /></TaskDialog>}
+    {target && <ResetTotp user={target} csrf={csrf} close={() => setTarget(null)} endSession={endSession} refresh={refresh} />}
+    <section className="panel account-register" aria-label="Аккаунты">
+      <RegisterSearch label="Поиск аккаунтов" placeholder="ФИО или электронная почта" query={query} search={search} />
+      {!page && !failed && <p className="empty" role="status">Загрузка…</p>}
+      {page && (page.items.length ? <>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Сотрудник</th><th>Роль</th><th>Доступ</th><th>Действие</th></tr></thead>
+          <tbody>{page.items.map(user => <tr key={user.id}>
+            <td><div className="patient-cell"><span className="avatar" aria-hidden="true">{initials(user.display_name)}</span>
+              <div><strong>{user.display_name}</strong><small>{user.email}</small></div>
+            </div></td>
+            <td data-label="Роль">{roleNames[user.role]}</td>
+            <td data-label="Доступ"><span className={`badge ${!user.active ? 'neutral' : user.recovering ? 'pending' : 'good'}`}>
+              {!user.active ? 'Отключён' : user.recovering ? 'Ждёт TOTP' : 'Активен'}
+            </span></td>
+            <td data-label="Действие">{user.active && user.id !== account.id && <div className="workbench-actions">
+              {user.role !== 'platform_admin' && (user.enrolled || user.recovering) &&
+                <button className="btn" onClick={() => setTarget(user)}>{user.recovering ? 'Выдать новый код' : 'Сбросить TOTP'}</button>}
+              <button className="btn" onClick={() => void disable(user)}>Отключить</button>
+            </div>}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <PageNav page={page} go={setOffset} />
+      </> : <p className="empty" role="status">Аккаунты не найдены</p>)}
+    </section>
+  </>;
 }

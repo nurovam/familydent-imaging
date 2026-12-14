@@ -1,6 +1,37 @@
 {
   "components": {
     "schemas": {
+      "AccountPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ManagedAccount"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "AccountPage",
+        "type": "object"
+      },
       "AccountResponse": {
         "properties": {
           "csrf_token": {
@@ -56,6 +87,33 @@
         "title": "AssignmentInput",
         "type": "object"
       },
+      "ChangePassword": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string",
+            "writeOnly": true
+          },
+          "new_password": {
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 12,
+            "title": "New Password",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "ChangePassword",
+        "type": "object"
+      },
       "ClinicInput": {
         "additionalProperties": false,
         "properties": {
@@ -106,6 +164,21 @@
         "title": "ConfirmImport",
         "type": "object"
       },
+      "DirectorySearch": {
+        "additionalProperties": false,
+        "properties": {
+          "q": {
+            "maxLength": 254,
+            "title": "Q",
+            "type": "string"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "title": "DirectorySearch",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -117,6 +190,55 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ManagedAccount": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "enrolled": {
+            "title": "Enrolled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "recovering": {
+            "title": "Recovering",
+            "type": "boolean"
+          },
+          "role": {
+            "enum": [
+              "doctor",
+              "imaging_staff",
+              "platform_admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "role",
+          "active",
+          "enrolled",
+          "recovering"
+        ],
+        "title": "ManagedAccount",
         "type": "object"
       },
       "Overview": {
@@ -433,6 +555,44 @@
           "birth_date"
         ],
         "title": "PatientSummary",
+        "type": "object"
+      },
+      "RecoveryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "recovery_code": {
+            "format": "password",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Recovery Code",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "recovery_code"
+        ],
+        "title": "RecoveryInput",
+        "type": "object"
+      },
+      "ResetFactor": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "title": "Code",
+            "type": "string"
+          },
+          "identity_verified": {
+            "title": "Identity Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "identity_verified"
+        ],
+        "title": "ResetFactor",
         "type": "object"
       },
       "StudyInput": {
@@ -934,6 +1094,72 @@
         ]
       }
     },
+    "/api/admin/users/search": {
+      "post": {
+        "operationId": "search_accounts_api_admin_users_search_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectorySearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Accounts",
+        "tags": [
+          "account management"
+        ]
+      }
+    },
     "/api/admin/users/{user_id}/disable": {
       "post": {
         "operationId": "disable_api_admin_users__user_id__disable_post",
@@ -965,6 +1191,57 @@
           }
         },
         "summary": "Disable",
+        "tags": [
+          "account management"
+        ]
+      }
+    },
+    "/api/admin/users/{user_id}/reset-totp": {
+      "post": {
+        "operationId": "reset_totp_api_admin_users__user_id__reset_totp_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetFactor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reset Totp",
         "tags": [
           "account management"
         ]
@@ -1044,6 +1321,40 @@
         ]
       }
     },
+    "/api/auth/password/change": {
+      "post": {
+        "operationId": "change_password_api_auth_password_change_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Password",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
     "/api/auth/totp": {
       "post": {
         "operationId": "verify_totp_api_auth_totp_post",
@@ -1097,6 +1408,40 @@
           }
         },
         "summary": "Enrollment",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/auth/totp/recover": {
+      "post": {
+        "operationId": "recover_factor_api_auth_totp_recover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoveryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recover Factor",
         "tags": [
           "authentication"
         ]
@@ -1858,6 +2203,72 @@
           }
         },
         "summary": "Register Study",
+        "tags": [
+          "studies"
+        ]
+      }
+    },
+    "/api/staff/studies/search": {
+      "post": {
+        "operationId": "search_studies_api_staff_studies_search_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectorySearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Studies",
         "tags": [
           "studies"
         ]

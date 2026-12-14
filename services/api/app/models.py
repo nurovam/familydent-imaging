@@ -36,6 +36,11 @@ class User(Entity, Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("role IN ('doctor','imaging_staff','platform_admin')", name="user_role"),
+        CheckConstraint(
+            "(recovery_until IS NULL AND recovery_hash IS NULL) OR "
+            "(recovery_until IS NOT NULL AND totp_secret IS NULL)",
+            name="user_recovery_state",
+        ),
     )
     email: Mapped[str] = mapped_column(String(254), unique=True)
     display_name: Mapped[str] = mapped_column(String(160))
@@ -43,6 +48,8 @@ class User(Entity, Base):
     password_hash: Mapped[str] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     totp_secret: Mapped[str | None] = mapped_column(Text)
+    recovery_hash: Mapped[str | None] = mapped_column(String(64))
+    recovery_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_totp_counter: Mapped[int] = mapped_column(default=-1)
 
 

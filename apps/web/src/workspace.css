@@ -127,7 +127,6 @@ html, body { overflow-x: clip; }
   .clinical-workspace .content { padding: var(--space-md); }
   .clinical-workspace .topbar { padding-inline: var(--space-md); gap: var(--space-xs); }
   .clinical-workspace .topbar > .row { flex: 1; gap: var(--space-xs); }
-  .clinical-workspace .breadcrumb span { display: none; }
   .clinical-workspace .logout-button { padding-inline: var(--space-sm); }
   .clinical-workspace .page-head { gap: var(--space-md); }
   .clinical-workspace .panel-head { padding: var(--space-md); flex-wrap: wrap; }
@@ -139,7 +138,6 @@ html, body { overflow-x: clip; }
   .clinical-workspace .account-register td { padding: 0; }
   .clinical-workspace .account-register td[data-label='Роль'] { grid-column: 1; grid-row: 2; color: var(--muted); padding-inline-start: 42px; }
   .clinical-workspace .account-register td[data-label='Доступ'] { grid-column: 2; grid-row: 1; }
-  .clinical-workspace .account-register td[data-label='Действие'] { grid-column: 2; grid-row: 2; }
   .clinical-workspace .page-footer { align-items: center; }
   .clinical-workspace .access-note { max-width: none; font-size: 0; }
   .task-dialog { padding: var(--space-md); }
@@ -208,4 +206,15 @@ html, body { overflow-x: clip; }
 @media (max-width: 520px) {
   .task-dialog .profile-pair, .profile-contacts { grid-template-columns: minmax(0, 1fr); }
   .profile-contacts dt:not(:first-child) { margin-top: var(--space-xs); }
+}
+
+.clinical-workspace .session-actions { flex: none; flex-wrap: nowrap; }
+.clinical-workspace .account-register .filters { padding-top: var(--space-md); }
+.clinical-workspace .account-register small, .security-target { overflow-wrap: anywhere; }
+.security-target { margin-block: var(--space-md); font-size: 14px; }
+@media (max-width: 600px) {
+  .clinical-workspace .breadcrumb { display: none; }
+  .clinical-workspace .session-actions .btn, .clinical-workspace .account-register .btn { padding-inline: var(--space-sm); font-size: 12px; }
+  .clinical-workspace .account-register td[data-label='Действие'] { grid-column: 1 / -1; grid-row: 3; }
+  .clinical-workspace .account-register td[data-label='Действие']:empty { display: none; }
 }
